@@ -1675,7 +1675,28 @@ with st.sidebar:
     st.markdown("Carga los archivos obligatorios para iniciar el procesamiento.")
     
     archivo_maestro = st.file_uploader("A. Maestro Histórico (Excel)", type=["xlsx", "xls"])
-    archivo_strava = st.file_uploader("B. Strava Semanal (Excel)", type=["xlsx", "xls"])
+
+    st.markdown("**B. Datos de Entrenamiento (Strava)**")
+    fuente_datos_strava = st.radio(
+        "Fuente de datos de Strava",
+        ["📁 Excel manual (legado)", "🔄 Automático (API Strava)"],
+        label_visibility="collapsed",
+    )
+
+    archivo_strava = None
+    fecha_inicio_auto = None
+    fecha_fin_auto = None
+
+    if fuente_datos_strava == "📁 Excel manual (legado)":
+        archivo_strava = st.file_uploader("Sube el Excel semanal de Strava", type=["xlsx", "xls"])
+    else:
+        import strava_sync
+        lunes_defecto, domingo_defecto = strava_sync.semana_anterior()
+        st.caption(f"Semana por defecto: {lunes_defecto.strftime('%d-%m-%Y')} al {domingo_defecto.strftime('%d-%m-%Y')} (lunes a domingo, la última semana ya cerrada).")
+        with st.expander("📅 Elegir fechas manualmente (opcional)"):
+            fecha_inicio_auto = st.date_input("Fecha inicio", value=lunes_defecto)
+            fecha_fin_auto = st.date_input("Fecha fin", value=domingo_defecto)
+
     archivo_plan = st.file_uploader("C. Plan Individual (Opcional)", type=["xlsx", "xls"])
     
     st.divider()
@@ -1708,14 +1729,32 @@ if 'diccionario_entregables' not in st.session_state:
 # 7.3: EJECUCIÓN PRINCIPAL (BOTÓN DE PROCESAMIENTO)
 # -----------------------------------------------------------------------------
 if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=True):
-    
-    # Verificación de seguridad: No avanzar sin los archivos vitales
-    if archivo_maestro is not None and archivo_strava is not None:
-        
+
+    # Verificación de seguridad: en modo Excel manual, se necesita el archivo de Strava.
+    # En modo automático, los datos se traen directo de la API, no hace falta el Excel.
+    datos_strava_listos = archivo_strava is not None if fuente_datos_strava == "📁 Excel manual (legado)" else True
+
+    if archivo_maestro is not None and datos_strava_listos:
+
         with st.spinner("Purificando datos, calculando Adherencia TYM y generando gráficas..."):
             try:
                 # --- FASE 1: EXTRACCIÓN (Sección 2) ---
-                df_datos_reales = procesar_strava_excel(archivo_strava)
+                if fuente_datos_strava == "📁 Excel manual (legado)":
+                    df_datos_reales = procesar_strava_excel(archivo_strava)
+                else:
+                    import strava_sync
+                    df_datos_reales, errores_conexion = strava_sync.traer_datos_semana_automatico(fecha_inicio_auto, fecha_fin_auto)
+
+                    if errores_conexion:
+                        with st.expander(f"⚠️ {len(errores_conexion)} atleta(s) con problemas de conexión a Strava", expanded=True):
+                            for nombre_atleta, mensaje_error in errores_conexion:
+                                st.warning(f"**{nombre_atleta}**: {mensaje_error}")
+
+                    if df_datos_reales.empty:
+                        raise ValueError("No se pudo traer datos de ningún atleta conectado. Revisa la bóveda o las fechas elegidas.")
+
+                    st.info(f"✅ Se trajeron datos automáticos de {len(df_datos_reales)} atleta(s) conectado(s), semana {fecha_inicio_auto.strftime('%d-%m-%Y')} al {fecha_fin_auto.strftime('%d-%m-%Y')}.")
+
                 df_datos_plan = procesar_plan_individual(archivo_plan)
                 
                 # --- FASE 2: CÁLCULO DE KPI (Sección 4) ---
@@ -1729,6 +1768,17 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
                     
                     st.markdown("**2. Cálculo de KPIs (Adherencia):**")
                     st.dataframe(df_calculado_kpi[['Deportista', 'TPI_Natacion', 'TPI_Ciclismo', 'TPI_Trote', 'TPI_Global', 'Es_Completo']].head(10))
+
+                    if fuente_datos_strava != "📁 Excel manual (legado)":
+                        st.markdown("**3. Datos nuevos traídos desde Strava (aún no se usan en el reporte, solo para verificar):**")
+                        columnas_nuevas = [
+                            'Deportista', 'N_Km_Real', 'B_Km_Real', 'R_Km_Real',
+                            'B_Salida_Mas_Larga_Km', 'R_Salida_Mas_Larga_Km',
+                            'B_Vel_Prom_Kmh', 'B_Vel_Max_Kmh', 'R_Vel_Prom_Kmh', 'R_Vel_Max_Kmh',
+                            'B_Desnivel_M', 'R_Desnivel_M',
+                            'Pulso_Promedio', 'Pulso_Maximo', 'Potencia_Promedio', 'Potencia_Maxima',
+                        ]
+                        st.dataframe(df_calculado_kpi[columnas_nuevas].head(10))
 
                 # --- FASE 4: PERSISTENCIA DEL MAESTRO (Sección 5) ---
                 diccionario_maestro_original = pd.read_excel(archivo_maestro, sheet_name=None)
@@ -1750,7 +1800,10 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
             except Exception as error_critico:
                 st.error(f"❌ Error crítico durante el procesamiento: {str(error_critico)}")
     else:
-        st.warning("⚠️ Debes cargar el Maestro Histórico y el Excel de Strava en el panel lateral para iniciar.")
+        if archivo_maestro is None:
+            st.warning("⚠️ Debes cargar el Maestro Histórico en el panel lateral para iniciar.")
+        else:
+            st.warning("⚠️ Debes cargar el Excel semanal de Strava en el panel lateral para iniciar.")
 
 # -----------------------------------------------------------------------------
 # 7.4: DESPLIEGUE DE LOS TRES BOTONES DE DESCARGA INDEPENDIENTES

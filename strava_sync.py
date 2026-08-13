@@ -12,7 +12,9 @@ Requiere en st.secrets:
 """
 import requests
 import streamlit as st
-from datetime import datetime, timezone
+import pandas as pd
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 try:
     import gspread
@@ -38,6 +40,34 @@ MAPEO_TIPOS = {
 }
 
 DISCIPLINAS = ["Natación", "Ciclismo", "Trote"]
+
+TZ_CHILE = ZoneInfo("America/Santiago")
+
+
+# -----------------------------------------------------------------------
+# CÁLCULO DE LA SEMANA (lunes a domingo, hora de Chile)
+# -----------------------------------------------------------------------
+def semana_anterior(ahora=None):
+    """
+    Devuelve (lunes, domingo) de la semana calendario completa inmediatamente
+    anterior a hoy, en hora de Chile. Se usa como rango por defecto: sin
+    importar qué día de la semana se procese, siempre trae la semana ya
+    cerrada, nunca la que está en curso.
+    """
+    if ahora is None:
+        ahora = datetime.now(TZ_CHILE)
+    lunes_actual = ahora.date() - timedelta(days=ahora.weekday())
+    lunes_semana_anterior = lunes_actual - timedelta(days=7)
+    domingo_semana_anterior = lunes_actual - timedelta(days=1)
+    return lunes_semana_anterior, domingo_semana_anterior
+
+
+def _inicio_dia_chile(fecha):
+    return datetime.combine(fecha, datetime.min.time(), tzinfo=TZ_CHILE)
+
+
+def _fin_dia_chile(fecha):
+    return datetime.combine(fecha, datetime.max.time(), tzinfo=TZ_CHILE)
 
 
 # -----------------------------------------------------------------------
@@ -212,3 +242,63 @@ def procesar_actividades(actividades):
     resultado["potencia_maxima"] = round(watt_max) if watt_max else None
 
     return resultado
+
+
+# -----------------------------------------------------------------------
+# TABLA COMPLETA DEL EQUIPO (modo automático de app.py)
+# -----------------------------------------------------------------------
+def traer_datos_semana_automatico(fecha_inicio, fecha_fin):
+    """
+    Trae y agrega, para TODOS los atletas conectados en la bóveda, sus
+    actividades entre fecha_inicio y fecha_fin (objetos date, inclusive).
+
+    Devuelve (df, errores):
+    - df: mismas columnas que produce procesar_strava_excel() en app.py
+      (Deportista, N_Mins_Real, B_Mins_Real, R_Mins_Real, T_Mins_Real),
+      más columnas nuevas (distancia, velocidad, desnivel, pulso,
+      potencia) que fases posteriores usarán para los reportes nuevos.
+    - errores: lista de (nombre_atleta, mensaje) para quienes fallaron
+      (ej: token de Strava dejó de ser válido y hay que reconectarlo).
+    """
+    boveda, hoja = leer_atletas_boveda()
+    inicio_dt = _inicio_dia_chile(fecha_inicio)
+    fin_dt = _fin_dia_chile(fecha_fin)
+
+    filas = []
+    errores = []
+
+    for atleta, datos_token in boveda.items():
+        try:
+            access_token = refrescar_token_si_necesario(atleta, datos_token, hoja)
+            actividades = obtener_actividades_periodo(access_token, inicio_dt, fin_dt)
+            resumen = procesar_actividades(actividades)
+        except Exception as e:
+            errores.append((atleta, str(e)))
+            continue
+
+        nat, bici, trote = resumen["Natación"], resumen["Ciclismo"], resumen["Trote"]
+        filas.append({
+            "Deportista": atleta,
+            "N_Mins_Real": nat["tiempo_min"],
+            "B_Mins_Real": bici["tiempo_min"],
+            "R_Mins_Real": trote["tiempo_min"],
+            "T_Mins_Real": nat["tiempo_min"] + bici["tiempo_min"] + trote["tiempo_min"],
+            "N_Km_Real": nat["distancia_km"],
+            "B_Km_Real": bici["distancia_km"],
+            "R_Km_Real": trote["distancia_km"],
+            "B_Salida_Mas_Larga_Km": bici["salida_mas_larga_km"],
+            "R_Salida_Mas_Larga_Km": trote["salida_mas_larga_km"],
+            "B_Vel_Prom_Kmh": bici["velocidad_promedio_kmh"],
+            "B_Vel_Max_Kmh": bici["velocidad_maxima_kmh"],
+            "R_Vel_Prom_Kmh": trote["velocidad_promedio_kmh"],
+            "R_Vel_Max_Kmh": trote["velocidad_maxima_kmh"],
+            "B_Desnivel_M": bici["desnivel_m"],
+            "R_Desnivel_M": trote["desnivel_m"],
+            "Pulso_Promedio": resumen["pulso_promedio"],
+            "Pulso_Maximo": resumen["pulso_maximo"],
+            "Potencia_Promedio": resumen["potencia_promedio"],
+            "Potencia_Maxima": resumen["potencia_maxima"],
+        })
+
+    df = pd.DataFrame(filas)
+    return df, errores
