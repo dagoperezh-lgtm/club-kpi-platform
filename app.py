@@ -14,6 +14,7 @@ import zipfile
 import unicodedata
 import random
 from datetime import time, datetime
+from zoneinfo import ZoneInfo
 
 # Librerías de Word
 from docx import Document
@@ -807,6 +808,116 @@ def calcular_kpis_tym(df_real, df_plan, metas_globales):
 # semanas, inyecta la hoja de KPIs, redondea el CV a 2 decimales y aplica
 # un ordenamiento estricto y jerárquico a las pestañas del archivo final.
 # NUEVO: Genera y actualiza automáticamente la hoja 'Histórico_TPI'.
+# NUEVO (Fase 3a): Mantiene la hoja 'Records_Club' con la mejor marca
+# histórica de cada métrica (tiempo, distancia, velocidad, desnivel, TPI),
+# junto al atleta y el mes/año en que se logró.
+
+MESES_ES = {
+    1: 'Enero', 2: 'Febrero', 3: 'Marzo', 4: 'Abril', 5: 'Mayo', 6: 'Junio',
+    7: 'Julio', 8: 'Agosto', 9: 'Septiembre', 10: 'Octubre', 11: 'Noviembre', 12: 'Diciembre'
+}
+
+# (nombre_a_mostrar, columna_en_df_semana_actual, tipo_de_dato)
+METRICAS_RECORD = [
+    ('TPI Global', 'TPI_Global', 'porcentaje'),
+    ('Tiempo Total', 'T_Mins_Real', 'tiempo'),
+    ('Tiempo Natación', 'N_Mins_Real', 'tiempo'),
+    ('Tiempo Ciclismo', 'B_Mins_Real', 'tiempo'),
+    ('Tiempo Trote', 'R_Mins_Real', 'tiempo'),
+    ('Distancia Natación', 'N_Km_Real', 'numero'),
+    ('Distancia Ciclismo', 'B_Km_Real', 'numero'),
+    ('Distancia Trote', 'R_Km_Real', 'numero'),
+    ('Salida Más Larga Ciclismo', 'B_Salida_Mas_Larga_Km', 'numero'),
+    ('Salida Más Larga Trote', 'R_Salida_Mas_Larga_Km', 'numero'),
+    ('Velocidad Promedio Ciclismo', 'B_Vel_Prom_Kmh', 'numero'),
+    ('Velocidad Promedio Trote', 'R_Vel_Prom_Kmh', 'numero'),
+    ('Velocidad Máxima Ciclismo', 'B_Vel_Max_Kmh', 'numero'),
+    ('Velocidad Máxima Trote', 'R_Vel_Max_Kmh', 'numero'),
+    ('Desnivel Ciclismo', 'B_Desnivel_M', 'numero'),
+    ('Desnivel Trote', 'R_Desnivel_M', 'numero'),
+]
+
+
+def formatear_valor_record(valor, tipo):
+    if tipo == 'tiempo':
+        return to_hhmm_display(valor)
+    if tipo == 'porcentaje':
+        return f"{valor:.1f}%"
+    return round(float(valor), 2)
+
+
+def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana):
+    """
+    Mantiene la hoja 'Records_Club': la mejor marca histórica lograda en
+    cada métrica, con el atleta y el mes/año en que se logró. Solo se
+    actualiza si el valor de esta semana supera al récord ya guardado;
+    si esta semana no trae el dato (ej. modo Excel manual para una
+    métrica nueva), el récord existente se conserva intacto.
+    """
+    nombre_normalizado_buscado = clean_string('Records_Club')
+    hoja_existente = None
+    for nombre_real, df_hoja in dict_dfs_originales.items():
+        if clean_string(nombre_real) == nombre_normalizado_buscado:
+            hoja_existente = df_hoja
+            break
+
+    registros_previos = {}
+    if hoja_existente is not None:
+        for _, fila in hoja_existente.iterrows():
+            registros_previos[fila.get('Métrica')] = {
+                'valor_numerico': fila.get('Valor_Numerico'),
+                'valor_mostrado': fila.get('Récord'),
+                'deportista': fila.get('Deportista'),
+                'mes_ano': fila.get('Mes_Año'),
+            }
+
+    ahora = datetime.now(ZoneInfo("America/Santiago"))
+    mes_ano_actual = f"{MESES_ES[ahora.month]} {ahora.year}"
+
+    filas_finales = []
+    for nombre_metrica, columna, tipo in METRICAS_RECORD:
+        record_previo = registros_previos.get(nombre_metrica)
+
+        if columna not in df_semana_actual.columns:
+            # Esta semana no trae este dato; se conserva el récord previo tal cual (si existe)
+            if record_previo is not None:
+                filas_finales.append({
+                    'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
+                    'Valor_Numerico': record_previo['valor_numerico'],
+                    'Deportista': record_previo['deportista'], 'Mes_Año': record_previo['mes_ano'],
+                })
+            continue
+
+        serie_semana = pd.to_numeric(df_semana_actual[columna], errors='coerce').fillna(0)
+        serie_semana_positiva = serie_semana[serie_semana > 0]
+
+        valor_previo = record_previo['valor_numerico'] if record_previo else None
+        valor_max_semana = None
+        deportista_max_semana = None
+        if not serie_semana_positiva.empty:
+            idx_max = serie_semana_positiva.idxmax()
+            valor_max_semana = serie_semana_positiva.loc[idx_max]
+            deportista_max_semana = df_semana_actual.loc[idx_max, 'Deportista']
+
+        if valor_max_semana is not None and (valor_previo is None or valor_max_semana > valor_previo):
+            filas_finales.append({
+                'Métrica': nombre_metrica,
+                'Récord': formatear_valor_record(valor_max_semana, tipo),
+                'Valor_Numerico': round(float(valor_max_semana), 4),
+                'Deportista': deportista_max_semana,
+                'Mes_Año': mes_ano_actual,
+            })
+        elif record_previo is not None:
+            filas_finales.append({
+                'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
+                'Valor_Numerico': record_previo['valor_numerico'],
+                'Deportista': record_previo['deportista'], 'Mes_Año': record_previo['mes_ano'],
+            })
+        # Si no hay valor esta semana y tampoco había récord previo, todavía no hay
+        # récord para esa métrica: no se agrega fila (evita mostrar un 0 falso).
+
+    return pd.DataFrame(filas_finales)
+
 
 def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_semana):
     """
@@ -819,26 +930,69 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
     # --- NUEVA EXPANSIÓN: ASEGURAR EXISTENCIA DE LA HOJA HISTÓRICO TPI ---
     # Verificamos si ya existe una hoja para el histórico de adherencia
     hoja_tpi_existente = any(clean_string(k) in ['HISTORICO_TPI', 'HISTÓRICO_TPI', 'HISTORICOTPI'] for k in dict_dfs_originales.keys())
-    
+
     if not hoja_tpi_existente:
         # Si no existe, la creamos como una hoja base con los deportistas de la semana actual
         df_historico_tpi = pd.DataFrame()
         df_historico_tpi['Deportista'] = df_semana_actual['Deportista']
         dict_dfs_originales['Histórico_TPI'] = df_historico_tpi
 
+    # --- NUEVA EXPANSIÓN (Fase 3a): HOJAS DE HISTÓRICO DE MÉTRICAS NUEVAS ---
+    # Solo se crean si esta semana viene con datos automáticos de Strava
+    # (columnas de distancia/velocidad/desnivel). En modo Excel manual esas
+    # columnas no existen, así que estas hojas simplemente no se tocan.
+    HOJAS_METRICAS_NUEVAS = [
+        ('Distancia_Natación', 'N_Km_Real'),
+        ('Distancia_Ciclismo', 'B_Km_Real'),
+        ('Distancia_Trote', 'R_Km_Real'),
+        ('Salida_Mas_Larga_Ciclismo', 'B_Salida_Mas_Larga_Km'),
+        ('Salida_Mas_Larga_Trote', 'R_Salida_Mas_Larga_Km'),
+        ('Velocidad_Prom_Ciclismo', 'B_Vel_Prom_Kmh'),
+        ('Velocidad_Prom_Trote', 'R_Vel_Prom_Kmh'),
+        ('Velocidad_Max_Ciclismo', 'B_Vel_Max_Kmh'),
+        ('Velocidad_Max_Trote', 'R_Vel_Max_Kmh'),
+        ('Desnivel_Ciclismo', 'B_Desnivel_M'),
+        ('Desnivel_Trote', 'R_Desnivel_M'),
+    ]
+    nombres_hojas_existentes_normalizados = {clean_string(k) for k in dict_dfs_originales.keys()}
+    for nombre_hoja_bonito, columna_datos in HOJAS_METRICAS_NUEVAS:
+        if columna_datos not in df_semana_actual.columns:
+            continue  # esta semana no trajo el dato (modo Excel manual), no crear la hoja
+        if clean_string(nombre_hoja_bonito) in nombres_hojas_existentes_normalizados:
+            continue  # ya existe, se actualizará con el resto del histórico
+        df_hoja_nueva = pd.DataFrame()
+        df_hoja_nueva['Deportista'] = df_semana_actual['Deportista']
+        df_hoja_nueva['Promedio'] = 0.0
+        dict_dfs_originales[nombre_hoja_bonito] = df_hoja_nueva
+
     # 1. Mapeo Extendido de Disciplinas (Sincronización de Pestañas)
+    # Cada entrada es (columna_en_df_semana_actual, tipo_de_dato):
+    #   'tiempo'     -> minutos, se muestra como HH:MM
+    #   'porcentaje' -> TPI/CV, se guarda como fracción (0-1.15) con 2 decimales
+    #   'numero'     -> km, km/h, metros de desnivel: número con 2 decimales, sin conversión
     mapeo_hojas_a_datos = {
-        'TIEMPO TOTAL': 'T_Mins_Real',
-        'NATACION': 'N_Mins_Real',
-        'NATACIÓN': 'N_Mins_Real',
-        'BICICLETA': 'B_Mins_Real',
-        'CICLISMO': 'B_Mins_Real',
-        'TROTE': 'R_Mins_Real',
-        'RUNNING': 'R_Mins_Real',
-        'CV': 'TPI_Global',
-        'HISTORICO_TPI': 'TPI_Global',
-        'HISTÓRICO_TPI': 'TPI_Global',
-        'HISTORICOTPI': 'TPI_Global'
+        'TIEMPO TOTAL': ('T_Mins_Real', 'tiempo'),
+        'NATACION': ('N_Mins_Real', 'tiempo'),
+        'NATACIÓN': ('N_Mins_Real', 'tiempo'),
+        'BICICLETA': ('B_Mins_Real', 'tiempo'),
+        'CICLISMO': ('B_Mins_Real', 'tiempo'),
+        'TROTE': ('R_Mins_Real', 'tiempo'),
+        'RUNNING': ('R_Mins_Real', 'tiempo'),
+        'CV': ('TPI_Global', 'porcentaje'),
+        'HISTORICO_TPI': ('TPI_Global', 'porcentaje'),
+        'HISTÓRICO_TPI': ('TPI_Global', 'porcentaje'),
+        'HISTORICOTPI': ('TPI_Global', 'porcentaje'),
+        'DISTANCIA_NATACION': ('N_Km_Real', 'numero'),
+        'DISTANCIA_CICLISMO': ('B_Km_Real', 'numero'),
+        'DISTANCIA_TROTE': ('R_Km_Real', 'numero'),
+        'SALIDA_MAS_LARGA_CICLISMO': ('B_Salida_Mas_Larga_Km', 'numero'),
+        'SALIDA_MAS_LARGA_TROTE': ('R_Salida_Mas_Larga_Km', 'numero'),
+        'VELOCIDAD_PROM_CICLISMO': ('B_Vel_Prom_Kmh', 'numero'),
+        'VELOCIDAD_PROM_TROTE': ('R_Vel_Prom_Kmh', 'numero'),
+        'VELOCIDAD_MAX_CICLISMO': ('B_Vel_Max_Kmh', 'numero'),
+        'VELOCIDAD_MAX_TROTE': ('R_Vel_Max_Kmh', 'numero'),
+        'DESNIVEL_CICLISMO': ('B_Desnivel_M', 'numero'),
+        'DESNIVEL_TROTE': ('R_Desnivel_M', 'numero'),
     }
 
     # Normalizamos los nombres de las pestañas reales del archivo subido
@@ -853,7 +1007,15 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
 
         # Verificamos si la pestaña actual es una disciplina a actualizar
         if nombre_normalizado in mapeo_hojas_a_datos:
-            columna_datos_a_extraer = mapeo_hojas_a_datos[nombre_normalizado]
+            columna_datos_a_extraer, tipo_dato = mapeo_hojas_a_datos[nombre_normalizado]
+
+            if columna_datos_a_extraer not in df_semana_actual.columns:
+                # La semana actual no trae este dato (ej: hoja de una métrica nueva
+                # pero esta semana se procesó en modo Excel manual). Se deja la
+                # hoja tal cual estaba, sin agregar una columna vacía.
+                dict_dfs_actualizados[nombre_hoja_original] = dict_dfs_originales[nombre_hoja_original]
+                continue
+
             df_hoja_historia = dict_dfs_originales[nombre_hoja_original].copy()
 
             # --- IDENTIFICACIÓN DEL DEPORTISTA ---
@@ -872,20 +1034,23 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
             columnas_semanas_viejas = [c for c in df_hoja_historia.columns if str(c).startswith('Sem')]
 
             for col_vieja in columnas_semanas_viejas:
-                if columna_datos_a_extraer != 'TPI_Global':
+                if tipo_dato == 'tiempo':
                     df_hoja_historia[col_vieja] = df_hoja_historia[col_vieja].apply(to_mins)
                 else:
-                    # En las hojas de TPI/CV forzamos a numérico y aplicamos el límite de 2 decimales
+                    # TPI/CV y métricas nuevas (km, km/h, desnivel): numérico con 2 decimales
                     df_hoja_historia[col_vieja] = pd.to_numeric(df_hoja_historia[col_vieja], errors='coerce').fillna(0.0).round(2)
 
             # --- PREPARACIÓN DE LA NOVEDAD (DATOS DE LA SEMANA) ---
             df_novedad = df_semana_actual[['MatchKey', columna_datos_a_extraer]].copy()
 
-            if columna_datos_a_extraer != 'TPI_Global':
+            if tipo_dato == 'tiempo':
                 df_novedad[etiqueta_semana] = df_novedad[columna_datos_a_extraer]
-            else:
-                # La novedad de TPI/CV también se redondea a 2 decimales
+            elif tipo_dato == 'porcentaje':
+                # La novedad de TPI/CV se guarda como fracción, redondeada a 2 decimales
                 df_novedad[etiqueta_semana] = (df_novedad[columna_datos_a_extraer] / 100.0).round(2)
+            else:
+                # Métricas nuevas: número tal cual (km, km/h, metros), redondeado a 2 decimales
+                df_novedad[etiqueta_semana] = pd.to_numeric(df_novedad[columna_datos_a_extraer], errors='coerce').fillna(0.0).round(2)
 
             # Eliminamos duplicados
             df_novedad = df_novedad.drop_duplicates(subset=['MatchKey'], keep='first')
@@ -915,23 +1080,23 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
             # --- RECALCULO DE MÉTRICAS (TIEMPO ACUMULADO) ---
             columnas_todas_semanas = [c for c in df_actualizado.columns if str(c).startswith('Sem')]
 
-            if columna_datos_a_extraer != 'TPI_Global':
+            if tipo_dato == 'tiempo':
                 if 'Tiempo Acumulado' in df_actualizado.columns:
                     df_actualizado['Tiempo Acumulado'] = df_actualizado[columnas_todas_semanas].sum(axis=1)
 
                 if 'Promedio' in df_actualizado.columns:
                     df_actualizado['Promedio'] = df_actualizado[columnas_todas_semanas].mean(axis=1)
             else:
-                # Para el TPI/CV también calculamos el promedio histórico redondeado a 2 decimales
+                # TPI/CV y métricas nuevas: promedio histórico redondeado a 2 decimales
                 if 'Promedio' in df_actualizado.columns:
                     df_actualizado['Promedio'] = df_actualizado[columnas_todas_semanas].mean(axis=1).round(2)
 
             # --- CONVERSIÓN VISUAL FINAL (DE MINUTOS A FORMATO HH:MM) ---
-            if columna_datos_a_extraer != 'TPI_Global':
+            if tipo_dato == 'tiempo':
                 columnas_a_formatear = columnas_todas_semanas.copy()
                 if 'Tiempo Acumulado' in df_actualizado.columns: columnas_a_formatear.append('Tiempo Acumulado')
                 if 'Promedio' in df_actualizado.columns: columnas_a_formatear.append('Promedio')
-                
+
                 for col_fmt in columnas_a_formatear:
                     df_actualizado[col_fmt] = df_actualizado[col_fmt].apply(to_hhmm_display)
 
@@ -971,6 +1136,11 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
         'T_Mins_Real': 'Tiempo Total'
     })
 
+    # --- NUEVA EXPANSIÓN (Fase 3a): ACTUALIZACIÓN DE LA HOJA DE RÉCORDS ---
+    df_records_club = actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana)
+    if not df_records_club.empty:
+        dict_dfs_actualizados['Records_Club'] = df_records_club
+
     # --- ORDENAMIENTO ESTRICTO DE PESTAÑAS FINALES (JERARQUÍA Y DESCENDENTE) ---
     dict_final_ordenado = {}
     
@@ -981,13 +1151,19 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
     # Jerarquía exacta solicitada
     orden_jerarquia = [
         'NUMEROS DE SEMANA', 'NUMERO DE SEMANA', 'SEMANAS', 'CALENDARIO',
-        'TIEMPO TOTAL', 
-        'NATACION', 'NATACIÓN', 
-        'BICICLETA', 'CICLISMO', 
-        'TROTE', 'RUNNING', 
-        'CV', 
+        'TIEMPO TOTAL',
+        'NATACION', 'NATACIÓN',
+        'BICICLETA', 'CICLISMO',
+        'TROTE', 'RUNNING',
+        'CV',
         'HISTORICO_TPI', 'HISTÓRICO_TPI', 'HISTORICOTPI',
-        'KPI_ADHERENCIA_TPI'
+        'KPI_ADHERENCIA_TPI',
+        'DISTANCIA_NATACION', 'DISTANCIA_CICLISMO', 'DISTANCIA_TROTE',
+        'SALIDA_MAS_LARGA_CICLISMO', 'SALIDA_MAS_LARGA_TROTE',
+        'VELOCIDAD_PROM_CICLISMO', 'VELOCIDAD_PROM_TROTE',
+        'VELOCIDAD_MAX_CICLISMO', 'VELOCIDAD_MAX_TROTE',
+        'DESNIVEL_CICLISMO', 'DESNIVEL_TROTE',
+        'RECORDS_CLUB',
     ]
     
     claves_base_ordenadas = []
