@@ -207,8 +207,8 @@ def procesar_actividades(actividades):
         }
 
     resultado["pulso_promedio"] = round(sum(hr_vals) / len(hr_vals)) if hr_vals else None
-    resultado["pulso_maximo"] = hr_max or None
+    resultado["pulso_maximo"] = round(hr_max) if hr_max else None
     resultado["potencia_promedio"] = round(sum(watt_vals) / len(watt_vals)) if watt_vals else None
-    resultado["potencia_maxima"] = watt_max or None
+    resultado["potencia_maxima"] = round(watt_max) if watt_max else None
 
     return resultado
