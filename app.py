@@ -1849,8 +1849,9 @@ with st.sidebar:
         
     st.header("⚙️ 1. Entradas de Sistema")
     st.markdown("Carga los archivos obligatorios para iniciar el procesamiento.")
-    
-    archivo_maestro = st.file_uploader("A. Maestro Histórico (Excel)", type=["xlsx", "xls"])
+
+    st.markdown("**A. Maestro Histórico**")
+    st.caption("Se lee y se guarda automáticamente en Google Drive — ya no hace falta subirlo a mano.")
 
     st.markdown("**B. Datos de Entrenamiento (Strava)**")
     fuente_datos_strava = st.radio(
@@ -1910,7 +1911,7 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
     # En modo automático, los datos se traen directo de la API, no hace falta el Excel.
     datos_strava_listos = archivo_strava is not None if fuente_datos_strava == "📁 Excel manual (legado)" else True
 
-    if archivo_maestro is not None and datos_strava_listos:
+    if datos_strava_listos:
 
         with st.spinner("Purificando datos, calculando Adherencia TYM y generando gráficas..."):
             try:
@@ -1957,29 +1958,33 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
                         st.dataframe(df_calculado_kpi[columnas_nuevas].head(10))
 
                 # --- FASE 4: PERSISTENCIA DEL MAESTRO (Sección 5) ---
-                diccionario_maestro_original = pd.read_excel(archivo_maestro, sheet_name=None)
+                import drive_storage
+                with st.spinner("Descargando el Maestro Histórico desde Google Drive..."):
+                    buffer_maestro_drive = drive_storage.descargar_maestro_desde_drive()
+                diccionario_maestro_original = pd.read_excel(buffer_maestro_drive, sheet_name=None)
                 diccionario_maestro_actualizado = actualizar_maestro_tym(
-                    diccionario_maestro_original, 
-                    df_calculado_kpi, 
+                    diccionario_maestro_original,
+                    df_calculado_kpi,
                     etiqueta_semana_input
                 )
-                
+
                 # --- FASE 5: GENERACIÓN DE ENTREGABLES SEPARADOS (Sección 6) ---
                 st.session_state['diccionario_entregables'] = generar_entregables_separados(
-                    df_calculado_kpi, 
-                    diccionario_maestro_actualizado, 
+                    df_calculado_kpi,
+                    diccionario_maestro_actualizado,
                     etiqueta_semana_input
                 )
-                
-                st.success("✅ ¡Procesamiento completado con éxito! Gráficos generados. Revisa la consola y descarga tus archivos.")
-                
+
+                # --- FASE 6: GUARDADO DEL MAESTRO ACTUALIZADO EN GOOGLE DRIVE ---
+                with st.spinner("Guardando el Maestro actualizado en Google Drive..."):
+                    drive_storage.subir_maestro_a_drive(st.session_state['diccionario_entregables']['excel_maestro'])
+
+                st.success("✅ ¡Procesamiento completado con éxito! El Maestro quedó guardado en Drive. Revisa la consola y descarga tus archivos.")
+
             except Exception as error_critico:
                 st.error(f"❌ Error crítico durante el procesamiento: {str(error_critico)}")
     else:
-        if archivo_maestro is None:
-            st.warning("⚠️ Debes cargar el Maestro Histórico en el panel lateral para iniciar.")
-        else:
-            st.warning("⚠️ Debes cargar el Excel semanal de Strava en el panel lateral para iniciar.")
+        st.warning("⚠️ Debes cargar el Excel semanal de Strava en el panel lateral para iniciar.")
 
 # -----------------------------------------------------------------------------
 # 7.4: DESPLIEGUE DE LOS TRES BOTONES DE DESCARGA INDEPENDIENTES
