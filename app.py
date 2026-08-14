@@ -1907,10 +1907,6 @@ with st.sidebar:
         'T_S': st.number_input("Trote - Sesiones", min_value=1, value=3, step=1)
     }
     
-    st.divider()
-    
-    st.header("🏷️ 3. Etiqueta Temporal")
-    st.caption("Se calcula sola: es la última semana guardada en el Maestro + 1. No hace falta escribirla.")
 
 # -----------------------------------------------------------------------------
 # 7.2: INICIALIZACIÓN DEL ESTADO DE SESIÓN (SESSION STATE)
