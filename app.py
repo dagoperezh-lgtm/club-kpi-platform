@@ -919,6 +919,24 @@ def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_sema
     return pd.DataFrame(filas_finales)
 
 
+def calcular_siguiente_etiqueta_semana(dict_dfs_maestro):
+    """
+    Revisa todas las hojas del Maestro y busca el número de semana más alto
+    ya guardado en columnas con formato 'Sem XX'. Devuelve la etiqueta de
+    la semana siguiente (ej: si la más alta guardada es 'Sem 32', devuelve
+    'Sem 33'). Si el Maestro todavía no tiene ninguna semana, empieza en
+    'Sem 01'.
+    """
+    patron_semana = re.compile(r'^SEM\s*(\d+)$', re.IGNORECASE)
+    numero_maximo = 0
+    for df_hoja in dict_dfs_maestro.values():
+        for columna in df_hoja.columns:
+            coincidencia = patron_semana.match(str(columna).strip())
+            if coincidencia:
+                numero_maximo = max(numero_maximo, int(coincidencia.group(1)))
+    return f"Sem {numero_maximo + 1:02d}"
+
+
 def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_semana):
     """
     Actualiza hoja por hoja el archivo Maestro.
@@ -1892,7 +1910,7 @@ with st.sidebar:
     st.divider()
     
     st.header("🏷️ 3. Etiqueta Temporal")
-    etiqueta_semana_input = st.text_input("Etiqueta a generar en el Maestro", "Sem 08")
+    st.caption("Se calcula sola: es la última semana guardada en el Maestro + 1. No hace falta escribirla.")
 
 # -----------------------------------------------------------------------------
 # 7.2: INICIALIZACIÓN DEL ESTADO DE SESIÓN (SESSION STATE)
@@ -1901,6 +1919,8 @@ with st.sidebar:
 # de la pantalla al hacer clic en uno de ellos.
 if 'diccionario_entregables' not in st.session_state:
     st.session_state['diccionario_entregables'] = None
+if 'etiqueta_semana_actual' not in st.session_state:
+    st.session_state['etiqueta_semana_actual'] = None
 
 # -----------------------------------------------------------------------------
 # 7.3: EJECUCIÓN PRINCIPAL (BOTÓN DE PROCESAMIENTO)
@@ -1962,6 +1982,11 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
                 with st.spinner("Descargando el Maestro Histórico desde Google Drive..."):
                     buffer_maestro_drive = drive_storage.descargar_maestro_desde_drive()
                 diccionario_maestro_original = pd.read_excel(buffer_maestro_drive, sheet_name=None)
+
+                etiqueta_semana_input = calcular_siguiente_etiqueta_semana(diccionario_maestro_original)
+                st.session_state['etiqueta_semana_actual'] = etiqueta_semana_input
+                st.info(f"🏷️ Etiqueta calculada automáticamente: **{etiqueta_semana_input}**")
+
                 diccionario_maestro_actualizado = actualizar_maestro_tym(
                     diccionario_maestro_original,
                     df_calculado_kpi,
@@ -1999,7 +2024,7 @@ if st.session_state['diccionario_entregables'] is not None:
         st.download_button(
             label="📊 1. Descargar Maestro Actualizado (.xlsx)",
             data=st.session_state['diccionario_entregables']['excel_maestro'],
-            file_name=f"01_Estadisticas_TYM_{etiqueta_semana_input}.xlsx",
+            file_name=f"01_Estadisticas_TYM_{st.session_state['etiqueta_semana_actual']}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True
         )
@@ -2008,7 +2033,7 @@ if st.session_state['diccionario_entregables'] is not None:
         st.download_button(
             label="📄 2. Descargar Reporte Grupal (.docx)",
             data=st.session_state['diccionario_entregables']['word_grupal'],
-            file_name=f"02_Reporte_General_{etiqueta_semana_input}.docx",
+            file_name=f"02_Reporte_General_{st.session_state['etiqueta_semana_actual']}.docx",
             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             use_container_width=True
         )
@@ -2017,7 +2042,7 @@ if st.session_state['diccionario_entregables'] is not None:
         st.download_button(
             label="🗂️ 3. Descargar Fichas Individuales (.zip)",
             data=st.session_state['diccionario_entregables']['zip_fichas'],
-            file_name=f"03_Fichas_Individuales_{etiqueta_semana_input}.zip",
+            file_name=f"03_Fichas_Individuales_{st.session_state['etiqueta_semana_actual']}.zip",
             mime="application/zip",
             use_container_width=True
         )
