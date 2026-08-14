@@ -1455,6 +1455,96 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         'Trote': df_semanal_procesado['R_Mins_Real'].mean()
     }
 
+    # NUEVO (Fase 3c): promedios de equipo para las métricas nuevas — solo se
+    # calculan si esta semana trae esos datos (modo automático).
+    for clave_equipo, columna_equipo in [
+        ('VelPromCiclismo', 'B_Vel_Prom_Kmh'), ('DesnivelCiclismo', 'B_Desnivel_M'),
+        ('VelPromTrote', 'R_Vel_Prom_Kmh'), ('DesnivelTrote', 'R_Desnivel_M'),
+    ]:
+        if columna_equipo in df_semanal_procesado.columns:
+            promedio_equipo[clave_equipo] = df_semanal_procesado[columna_equipo].mean()
+
+    def obtener_media_historica_numerica(deportista_matchkey, hoja_maestro):
+        """Igual que obtener_media_historica, pero para métricas numéricas
+        nuevas (km, km/h, m) que NO deben pasar por to_mins()."""
+        df_hoja = None
+        hoja_limpia = clean_string(hoja_maestro)
+        for key_real in dict_maestro_actualizado.keys():
+            if clean_string(key_real) == hoja_limpia:
+                df_hoja = dict_maestro_actualizado[key_real]
+                break
+        if df_hoja is None or df_hoja.empty or 'Promedio' not in df_hoja.columns:
+            return 0.0
+        col_identidad_maestro = 'Nombre' if 'Nombre' in df_hoja.columns else \
+                               ('Deportista' if 'Deportista' in df_hoja.columns else df_hoja.columns[0])
+        mask_atleta = df_hoja[col_identidad_maestro].apply(clean_string) == deportista_matchkey
+        fila_atleta = df_hoja[mask_atleta]
+        if not fila_atleta.empty:
+            valor = pd.to_numeric(fila_atleta['Promedio'].values[0], errors='coerce')
+            return float(valor) if pd.notna(valor) else 0.0
+        return 0.0
+
+    def redactar_comparacion_numerica(valor_real, valor_equipo, valor_historico, formatear_fn):
+        diff_equipo = valor_real - valor_equipo
+        txt_equipo = "MÁS" if diff_equipo >= 0 else "MENOS"
+        diff_hist = valor_real - valor_historico
+        txt_hist = "MÁS" if diff_hist >= 0 else "MENOS"
+        return (f"Rendiste {formatear_fn(abs(diff_equipo))} {txt_equipo} que el promedio del equipo. "
+                f"Vs Tu Media Histórica: {formatear_fn(abs(diff_hist))} {txt_hist}.")
+
+    def calcular_racha_completo(matchkey):
+        """Cuenta cuántas semanas consecutivas (incluida esta) el atleta fue
+        Triatleta Completo, revisando el historial de las 3 hojas de tiempo."""
+        def obtener_serie_semanas(hoja_nombre):
+            df_hoja = None
+            hoja_limpia = clean_string(hoja_nombre)
+            sinonimos_bici = ['BICICLETA', 'CICLISMO']
+            sinonimos_trote = ['TROTE', 'RUNNING']
+            for key_real in dict_maestro_actualizado.keys():
+                key_limpia = clean_string(key_real)
+                if key_limpia == hoja_limpia:
+                    df_hoja = dict_maestro_actualizado[key_real]
+                    break
+                elif hoja_limpia in sinonimos_bici and key_limpia in sinonimos_bici:
+                    df_hoja = dict_maestro_actualizado[key_real]
+                    break
+                elif hoja_limpia in sinonimos_trote and key_limpia in sinonimos_trote:
+                    df_hoja = dict_maestro_actualizado[key_real]
+                    break
+            if df_hoja is None or df_hoja.empty:
+                return {}
+            col_identidad = 'Nombre' if 'Nombre' in df_hoja.columns else \
+                           ('Deportista' if 'Deportista' in df_hoja.columns else df_hoja.columns[0])
+            mask = df_hoja[col_identidad].apply(clean_string) == matchkey
+            fila = df_hoja[mask]
+            if fila.empty:
+                return {}
+            fila = fila.iloc[0]
+            columnas_semana = [c for c in df_hoja.columns if str(c).strip().upper().startswith('SEM ')]
+            return {c: to_mins(fila[c]) for c in columnas_semana}
+
+        semanas_nat = obtener_serie_semanas('NATACION')
+        semanas_bici = obtener_serie_semanas('BICICLETA')
+        semanas_trote = obtener_serie_semanas('TROTE')
+
+        columnas_comunes = set(semanas_nat) & set(semanas_bici) & set(semanas_trote)
+        if not columnas_comunes:
+            return 0
+
+        def numero_semana(col):
+            coincidencia = re.search(r'(\d+)', str(col))
+            return int(coincidencia.group(1)) if coincidencia else -1
+
+        columnas_ordenadas = sorted(columnas_comunes, key=numero_semana, reverse=True)
+
+        racha = 0
+        for col in columnas_ordenadas:
+            if semanas_nat.get(col, 0) > 0 and semanas_bici.get(col, 0) > 0 and semanas_trote.get(col, 0) > 0:
+                racha += 1
+            else:
+                break
+        return racha
+
     def obtener_media_historica(deportista_matchkey, hoja_maestro):
         # 1. Búsqueda dinámica de la hoja para superar diferencias de mayúsculas/tildes y sinónimos
         df_hoja = None
@@ -2017,29 +2107,67 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
                     else:
                         run_tpi.font.color.rgb = RGBColor(0, 153, 0)
                         
-                doc_i.add_paragraph("") 
+                doc_i.add_paragraph("")
+
+                # --- NUEVO (Fase 3c): RACHA DE CONSTANCIA ---
+                mk = row_atleta['MatchKey']
+                racha = calcular_racha_completo(mk)
+                if racha > 0:
+                    doc_i.add_heading("🔥 Racha de Constancia", level=2)
+                    p_racha = doc_i.add_paragraph()
+                    plural = "s" if racha != 1 else ""
+                    p_racha.add_run(
+                        f"Llevas {racha} semana{plural} consecutiva{plural} como Triatleta Completo "
+                        f"(entrenando las 3 disciplinas). ¡Sigue así!"
+                    ).bold = True
+                    doc_i.add_paragraph("")
 
                 # --- BLOQUE 2: ANÁLISIS HISTÓRICO COMPARATIVO ---
-                mk = row_atleta['MatchKey']
                 bloques_analisis = [
                     ('TIEMPO TOTAL', 'T_Mins_Real', 'Total', 'TIEMPO TOTAL'),
                     ('NATACIÓN', 'N_Mins_Real', 'Natacion', 'NATACION'),
                     ('CICLISMO', 'B_Mins_Real', 'Ciclismo', 'BICICLETA'),
                     ('TROTE', 'R_Mins_Real', 'Trote', 'TROTE')
                 ]
-                
+
+                # NUEVO (Fase 3c): comparaciones extendidas de velocidad y desnivel,
+                # solo Ciclismo y Trote, y solo si la semana trae esos datos.
+                comparaciones_extendidas_por_bloque = {
+                    'CICLISMO': [
+                        ('B_Vel_Prom_Kmh', 'VelPromCiclismo', 'Velocidad_Prom_Ciclismo', 'Velocidad promedio actual', fmt_kmh),
+                        ('B_Desnivel_M', 'DesnivelCiclismo', 'Desnivel_Ciclismo', 'Desnivel actual', fmt_m),
+                    ],
+                    'TROTE': [
+                        ('R_Vel_Prom_Kmh', 'VelPromTrote', 'Velocidad_Prom_Trote', 'Velocidad promedio actual', fmt_kmh),
+                        ('R_Desnivel_M', 'DesnivelTrote', 'Desnivel_Trote', 'Desnivel actual', fmt_m),
+                    ],
+                }
+
                 for titulo_bloque, col_real, llave_equipo, hoja_historia in bloques_analisis:
                     doc_i.add_heading(titulo_bloque, level=2)
                     p_dato = doc_i.add_paragraph()
-                    
+
                     run_volumen = p_dato.add_run(f"Volumen actual: {to_hhmm_display(row_atleta[col_real])} ")
                     run_volumen.bold = True
-                    
+
                     hist_mins = obtener_media_historica(mk, hoja_historia)
                     texto_comp = redactar_comparacion(row_atleta[col_real], promedio_equipo[llave_equipo], hist_mins)
                     p_dato.add_run(texto_comp)
-                    
-                doc_i.add_paragraph("") 
+
+                    for col_ext, clave_equipo_ext, hoja_ext, etiqueta_ext, fmt_fn in comparaciones_extendidas_por_bloque.get(titulo_bloque, []):
+                        if col_ext not in row_atleta.index or clave_equipo_ext not in promedio_equipo:
+                            continue
+                        if row_atleta[col_ext] <= 0:
+                            continue
+                        hist_valor_ext = obtener_media_historica_numerica(mk, hoja_ext)
+                        texto_comp_ext = redactar_comparacion_numerica(
+                            row_atleta[col_ext], promedio_equipo[clave_equipo_ext], hist_valor_ext, fmt_fn
+                        )
+                        p_ext = doc_i.add_paragraph()
+                        p_ext.add_run(f"{etiqueta_ext}: {fmt_fn(row_atleta[col_ext])} ").bold = True
+                        p_ext.add_run(texto_comp_ext)
+
+                doc_i.add_paragraph("")
 
                 # --- BLOQUE 3: EVALUACIÓN TÉCNICA (MOTOR NARRATIVO NIVEL 2) ---
                 doc_i.add_heading("Evaluación Técnica", level=2)
@@ -2070,7 +2198,40 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
                             destino='individual'
                         )
                         doc_i.add_paragraph(comentario_disc)
-                
+
+                # --- NUEVO (Fase 3c): DATOS PERSONALES (sin comparar ni rankear) ---
+                def agregar_bloque_dato_personal(titulo, valor_promedio, valor_maximo, sufijo):
+                    if pd.isna(valor_promedio) and pd.isna(valor_maximo):
+                        return
+                    doc_i.add_paragraph("")
+                    doc_i.add_heading(titulo, level=2)
+                    tabla_personal = doc_i.add_table(rows=1, cols=3)
+                    tabla_personal.style = 'Table Grid'
+                    ajustar_anchos_y_centrar_tabla(tabla_personal, [Inches(2.0), Inches(1.75), Inches(1.75)])
+                    cp = tabla_personal.rows[0].cells
+                    cp[0].text = 'Semana'
+                    cp[1].text = 'Promedio'
+                    cp[2].text = 'Máxima'
+                    rp = tabla_personal.add_row().cells
+                    rp[0].text = etiqueta_semana
+                    rp[1].text = f"{int(valor_promedio)}{sufijo}" if pd.notna(valor_promedio) else "Sin datos"
+                    rp[2].text = f"{int(valor_maximo)}{sufijo}" if pd.notna(valor_maximo) else "Sin datos"
+                    p_nota = doc_i.add_paragraph()
+                    run_nota = p_nota.add_run("Este dato es solo tuyo — no se compara ni se rankea contra el resto del club.")
+                    run_nota.italic = True
+
+                if 'Pulso_Promedio' in row_atleta.index:
+                    agregar_bloque_dato_personal(
+                        "Frecuencia Cardíaca",
+                        row_atleta.get('Pulso_Promedio'), row_atleta.get('Pulso_Maximo'), " ppm"
+                    )
+
+                if 'Potencia_Promedio' in row_atleta.index:
+                    agregar_bloque_dato_personal(
+                        "Potencia Promedio — Ciclismo",
+                        row_atleta.get('Potencia_Promedio'), row_atleta.get('Potencia_Maxima'), " W"
+                    )
+
                 doc_i.add_paragraph("\n──────────────────────────────────────────────────")
                 doc_i.add_paragraph("Generado por Plataforma Metri KM - TYM")
                 
