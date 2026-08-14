@@ -538,6 +538,116 @@ FRASES = {
         "Trote: {tiempo} esta semana. El asfalto tiene sus propias reglas y este volumen las respeta.",
         "{tiempo} de carrera a pie. Aquí es donde muchos triatlones se ganan o se pierden.",
     ],
+
+    # -------------------------------------------------------------------------
+    # MÉTRICAS NUEVAS (Fase 3b) — un comentario simple por posición, con
+    # {atleta} y {valor}. Mismo mecanismo de "pila sin repetir" que el resto.
+    # -------------------------------------------------------------------------
+    'distancia_natacion_grupal': [
+        "{atleta} se metió al agua más que nadie esta semana con {valor} recorridos.",
+        "{atleta} acumuló {valor} en la piscina, un volumen que impone respeto.",
+        "{atleta} sigue construyendo base acuática: {valor} esta semana.",
+        "{atleta} lideró el volumen de natación con {valor}.",
+    ],
+    'distancia_natacion_individual': [
+        "Acumulaste {valor} en la piscina esta semana, un volumen que impone respeto.",
+        "Sigues construyendo base acuática: {valor} esta semana.",
+        "{valor} recorridos en el agua. Cada largo suma a tu base de fondo.",
+    ],
+    'distancia_ciclismo_grupal': [
+        "{atleta} acumuló {valor} sobre la bicicleta esta semana.",
+        "{atleta} devoró el asfalto: {valor} en total sobre dos ruedas.",
+        "{atleta} lideró el volumen de ciclismo con {valor} recorridos.",
+        "{atleta} se llevó el podio de kilómetros en bici con {valor}.",
+    ],
+    'distancia_ciclismo_individual': [
+        "Acumulaste {valor} sobre la bicicleta esta semana.",
+        "Devoraste el asfalto: {valor} en total sobre dos ruedas.",
+        "{valor} recorridos en bici. Ese volumen se traduce en capacidad para el resto de la carrera.",
+    ],
+    'distancia_trote_grupal': [
+        "{atleta} lideró el volumen de trote esta semana con {valor}.",
+        "{atleta} acumuló {valor} corriendo, un volumen destacado.",
+        "{atleta} se llevó el podio de kilómetros en trote con {valor}.",
+        "{atleta} sigue construyendo base de fondo: {valor} esta semana.",
+    ],
+    'distancia_trote_individual': [
+        "Acumulaste {valor} corriendo esta semana, un volumen destacado.",
+        "Sigues construyendo base de fondo: {valor} esta semana.",
+        "{valor} recorridos a pie. El último segmento se entrena así.",
+    ],
+    'salida_mas_larga_ciclismo_grupal': [
+        "{atleta} se mandó la salida más larga del grupo: {valor}.",
+        "{atleta} tuvo la rodada más extensa de la semana, con {valor}.",
+        "{atleta} demostró piernas de fondo con una salida de {valor}.",
+    ],
+    'salida_mas_larga_ciclismo_individual': [
+        "Tu salida más larga de la semana fue de {valor} — piernas de fondo.",
+        "Te mandaste una rodada de {valor}, la más extensa de tu semana.",
+    ],
+    'salida_mas_larga_trote_grupal': [
+        "{atleta} salió a correr más lejos que cualquiera esta semana: {valor}.",
+        "{atleta} tuvo el trote más largo de la semana, con {valor}.",
+        "{atleta} demostró resistencia con una salida de {valor}.",
+    ],
+    'salida_mas_larga_trote_individual': [
+        "Tu salida más larga de la semana fue de {valor} — buena resistencia.",
+        "Te fuiste a correr {valor} de una sola vez, tu trote más largo de la semana.",
+    ],
+    'velocidad_prom_ciclismo_grupal': [
+        "{atleta} mantuvo el ritmo más alto del pelotón: {valor} de promedio.",
+        "{atleta} pedaleó más rápido que nadie esta semana, a {valor} de promedio.",
+        "{atleta} lideró en velocidad promedio sobre la bici con {valor}.",
+    ],
+    'velocidad_prom_ciclismo_individual': [
+        "Tu velocidad promedio en bici esta semana fue de {valor}.",
+        "Pedaleaste a {valor} de promedio esta semana.",
+    ],
+    'velocidad_prom_trote_grupal': [
+        "{atleta} corrió al ritmo más rápido del equipo: {valor} de promedio.",
+        "{atleta} lideró en velocidad promedio en trote con {valor}.",
+        "{atleta} impuso el paso más exigente de la semana, a {valor}.",
+    ],
+    'velocidad_prom_trote_individual': [
+        "Tu velocidad promedio en trote esta semana fue de {valor}.",
+        "Corriste a {valor} de promedio esta semana.",
+    ],
+    'velocidad_max_ciclismo_grupal': [
+        "{atleta} tocó la velocidad más alta de la semana: {valor}.",
+        "{atleta} registró la punta de velocidad más alta en bici, {valor}, probablemente bajando algún cerro.",
+        "{atleta} se llevó el podio de velocidad máxima con {valor}.",
+    ],
+    'velocidad_max_ciclismo_individual': [
+        "Tu punta de velocidad más alta en bici esta semana fue {valor}.",
+        "Tocaste los {valor} en tu mejor tramo de la semana.",
+    ],
+    'velocidad_max_trote_grupal': [
+        "{atleta} tocó su punta de velocidad más alta en un sprint memorable: {valor}.",
+        "{atleta} registró la velocidad máxima más alta en trote esta semana: {valor}.",
+        "{atleta} se llevó el podio de velocidad máxima con {valor}.",
+    ],
+    'velocidad_max_trote_individual': [
+        "Tu punta de velocidad más alta en trote esta semana fue {valor}.",
+        "Tocaste los {valor} en tu mejor sprint de la semana.",
+    ],
+    'desnivel_ciclismo_grupal': [
+        "{atleta} se fue a buscar cada cerro disponible: {valor} de desnivel acumulado.",
+        "{atleta} lideró el desnivel en bici esta semana con {valor}.",
+        "{atleta} no le teme a la pendiente: {valor} de escalada acumulada.",
+    ],
+    'desnivel_ciclismo_individual': [
+        "Acumulaste {valor} de desnivel en bici esta semana.",
+        "No le temes a la pendiente: {valor} de escalada acumulada.",
+    ],
+    'desnivel_trote_grupal': [
+        "{atleta} buscó cada loma disponible en sus trotes: {valor} de desnivel acumulado.",
+        "{atleta} lideró el desnivel en trote esta semana con {valor}.",
+        "{atleta} no le teme a la pendiente: {valor} de escalada acumulada corriendo.",
+    ],
+    'desnivel_trote_individual': [
+        "Acumulaste {valor} de desnivel corriendo esta semana.",
+        "No le temes a la pendiente: {valor} de escalada acumulada.",
+    ],
 }
 
 # -----------------------------------------------------------------------------
@@ -818,23 +928,24 @@ MESES_ES = {
 }
 
 # (nombre_a_mostrar, columna_en_df_semana_actual, tipo_de_dato)
+# tipo_de_dato: 'tiempo' (HH:MM) | 'porcentaje' (XX.X%) | 'km' | 'kmh' | 'm'
 METRICAS_RECORD = [
     ('TPI Global', 'TPI_Global', 'porcentaje'),
     ('Tiempo Total', 'T_Mins_Real', 'tiempo'),
     ('Tiempo Natación', 'N_Mins_Real', 'tiempo'),
     ('Tiempo Ciclismo', 'B_Mins_Real', 'tiempo'),
     ('Tiempo Trote', 'R_Mins_Real', 'tiempo'),
-    ('Distancia Natación', 'N_Km_Real', 'numero'),
-    ('Distancia Ciclismo', 'B_Km_Real', 'numero'),
-    ('Distancia Trote', 'R_Km_Real', 'numero'),
-    ('Salida Más Larga Ciclismo', 'B_Salida_Mas_Larga_Km', 'numero'),
-    ('Salida Más Larga Trote', 'R_Salida_Mas_Larga_Km', 'numero'),
-    ('Velocidad Promedio Ciclismo', 'B_Vel_Prom_Kmh', 'numero'),
-    ('Velocidad Promedio Trote', 'R_Vel_Prom_Kmh', 'numero'),
-    ('Velocidad Máxima Ciclismo', 'B_Vel_Max_Kmh', 'numero'),
-    ('Velocidad Máxima Trote', 'R_Vel_Max_Kmh', 'numero'),
-    ('Desnivel Ciclismo', 'B_Desnivel_M', 'numero'),
-    ('Desnivel Trote', 'R_Desnivel_M', 'numero'),
+    ('Distancia Natación', 'N_Km_Real', 'km'),
+    ('Distancia Ciclismo', 'B_Km_Real', 'km'),
+    ('Distancia Trote', 'R_Km_Real', 'km'),
+    ('Salida Más Larga Ciclismo', 'B_Salida_Mas_Larga_Km', 'km'),
+    ('Salida Más Larga Trote', 'R_Salida_Mas_Larga_Km', 'km'),
+    ('Velocidad Promedio Ciclismo', 'B_Vel_Prom_Kmh', 'kmh'),
+    ('Velocidad Promedio Trote', 'R_Vel_Prom_Kmh', 'kmh'),
+    ('Velocidad Máxima Ciclismo', 'B_Vel_Max_Kmh', 'kmh'),
+    ('Velocidad Máxima Trote', 'R_Vel_Max_Kmh', 'kmh'),
+    ('Desnivel Ciclismo', 'B_Desnivel_M', 'm'),
+    ('Desnivel Trote', 'R_Desnivel_M', 'm'),
 ]
 
 
@@ -843,6 +954,12 @@ def formatear_valor_record(valor, tipo):
         return to_hhmm_display(valor)
     if tipo == 'porcentaje':
         return f"{valor:.1f}%"
+    if tipo == 'km':
+        return f"{valor:.1f} km".replace('.', ',')
+    if tipo == 'kmh':
+        return f"{valor:.1f} km/h".replace('.', ',')
+    if tipo == 'm':
+        return f"{round(valor)} m"
     return round(float(valor), 2)
 
 
@@ -1408,12 +1525,108 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         Devuelve None si no hay historial previo (primer registro real).
         """
         promedio_mins = obtener_media_historica(matchkey, hoja_maestro)
-        
+
         # Si el promedio histórico es 0, consideramos que es primer registro
         if promedio_mins == 0:
             return None
-            
+
         return fila[col_real] - promedio_mins
+
+    # -------------------------------------------------------------------------
+    # NUEVO (Fase 3b): RÉCORDS DEL CLUB Y SECCIONES DE MÉTRICAS NUEVAS
+    # -------------------------------------------------------------------------
+    def obtener_record_info(nombre_metrica):
+        """Busca el récord histórico de una métrica en la hoja Records_Club del Maestro."""
+        hoja_records = None
+        for key_real in dict_maestro_actualizado.keys():
+            if clean_string(key_real) == clean_string('Records_Club'):
+                hoja_records = dict_maestro_actualizado[key_real]
+                break
+        if hoja_records is None or hoja_records.empty:
+            return None
+
+        fila = hoja_records[hoja_records['Métrica'] == nombre_metrica]
+        if fila.empty:
+            return None
+        fila = fila.iloc[0]
+
+        ahora = datetime.now(ZoneInfo("America/Santiago"))
+        mes_ano_actual = f"{MESES_ES[ahora.month]} {ahora.year}"
+
+        return {
+            'valor_mostrado': fila['Récord'],
+            'deportista': fila['Deportista'],
+            'mes_ano': fila['Mes_Año'],
+            'es_nuevo': fila['Mes_Año'] == mes_ano_actual,
+        }
+
+    def agregar_nota_record(nombre_metrica):
+        info = obtener_record_info(nombre_metrica)
+        if info is None:
+            return
+        p_record = doc_grupal.add_paragraph()
+        if info['es_nuevo']:
+            run_record = p_record.add_run(
+                f"🏆 ¡NUEVO RÉCORD DEL CLUB! {info['deportista']} — {info['valor_mostrado']} ({info['mes_ano']})"
+            )
+            run_record.bold = True
+            run_record.font.color.rgb = RGBColor(192, 0, 0)
+        else:
+            run_record = p_record.add_run(
+                f"🏆 Récord histórico del club: {info['deportista']} — {info['valor_mostrado']} ({info['mes_ano']})"
+            )
+            run_record.bold = True
+            run_record.italic = True
+            run_record.font.color.rgb = RGBColor(184, 134, 11)
+        doc_grupal.add_paragraph("")
+
+    def fmt_km(valor):
+        return f"{valor:.1f} km".replace('.', ',')
+
+    def fmt_kmh(valor):
+        return f"{valor:.1f} km/h".replace('.', ',')
+
+    def fmt_m(valor):
+        return f"{round(valor)} m"
+
+    def agregar_seccion_metrica_nueva(titulo, columna_valor, formatear_valor_fn, unidad_header, clave_frase, nombre_metrica_record):
+        """
+        Agrega una sección TOP 5 completa (tabla + comentarios + récord) para
+        una métrica nueva (distancia, velocidad, desnivel). Si esta semana no
+        trae el dato (modo Excel manual), no agrega nada.
+        """
+        if columna_valor not in df_semanal_procesado.columns:
+            return
+
+        doc_grupal.add_heading(titulo, level=2)
+
+        tabla_metrica = doc_grupal.add_table(rows=1, cols=3)
+        tabla_metrica.style = 'Light Grid Accent 1'
+        ajustar_anchos_y_centrar_tabla(tabla_metrica, [Inches(0.5), Inches(3.5), Inches(1.5)])
+
+        c_m = tabla_metrica.rows[0].cells
+        c_m[0].text = 'Pos.'
+        c_m[1].text = 'Deportista'
+        c_m[2].text = unidad_header
+
+        df_top_metrica = df_semanal_procesado[df_semanal_procesado[columna_valor] > 0].sort_values(by=columna_valor, ascending=False).head(5)
+
+        for pos, (_, fila) in enumerate(df_top_metrica.iterrows(), 1):
+            rc = tabla_metrica.add_row().cells
+            rc[0].text = str(pos)
+            rc[1].text = str(fila['Deportista'])
+            rc[2].text = formatear_valor_fn(fila[columna_valor])
+
+        doc_grupal.add_paragraph("")
+
+        for pos, (_, fila) in enumerate(df_top_metrica.head(3).iterrows(), 1):
+            valor_txt = formatear_valor_fn(fila[columna_valor])
+            frase = obtener_frase_base(clave_frase, FRASES.get(clave_frase, []))
+            frase = frase.replace('{atleta}', str(fila['Deportista'])).replace('{valor}', valor_txt)
+            doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {frase}")
+
+        doc_grupal.add_paragraph("")
+        agregar_nota_record(nombre_metrica_record)
 
     # =========================================================================
     # 6.1: GENERACIÓN DEL EXCEL MAESTRO ACTUALIZADO
@@ -1547,10 +1760,10 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         
     doc_grupal.add_page_break() 
 
-    # --- PÁGINA 3: TOP 15 ADHERENCIA AL PLAN ---
-    doc_grupal.add_heading("📈 4. TOP 15 ADHERENCIA AL PLAN (TPI GLOBAL)", level=1)
-    doc_grupal.add_paragraph("") 
-    
+    # --- PÁGINA 3: TOP 5 ADHERENCIA AL PLAN ---
+    doc_grupal.add_heading("📈 4. TOP 5 ADHERENCIA AL PLAN (TPI GLOBAL)", level=1)
+    doc_grupal.add_paragraph("")
+
     # Filtro estricto para Adherencia
     def es_elegible_para_podio_tpi(row):
         if row.get('Natacion_Plan_Hrs', 0) > 0 and row.get('N_Mins_Real', 0) == 0: return False
@@ -1558,27 +1771,27 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         if row.get('Trote_Plan_Hrs', 0) > 0 and row.get('R_Mins_Real', 0) == 0: return False
         if row.get('T_Mins_Real', 0) == 0: return False
         return True
-        
+
     df_elegibles_tpi = df_semanal_procesado[df_semanal_procesado.apply(es_elegible_para_podio_tpi, axis=1)]
-    df_ranking_tpi = df_elegibles_tpi.sort_values(by='TPI_Global', ascending=False).head(15)
-    
+    df_ranking_tpi = df_elegibles_tpi.sort_values(by='TPI_Global', ascending=False).head(5)
+
     tabla_tpi = doc_grupal.add_table(rows=1, cols=3)
     tabla_tpi.style = 'Light Grid Accent 1'
     ajustar_anchos_y_centrar_tabla(tabla_tpi, [Inches(0.5), Inches(3.5), Inches(1.5)])
-    
+
     c_tpi = tabla_tpi.rows[0].cells
     c_tpi[0].text = 'Pos.'
     c_tpi[1].text = 'Deportista'
     c_tpi[2].text = 'TPI Global %'
-    
+
     for pos, (_, fila) in enumerate(df_ranking_tpi.iterrows(), 1):
         rc = tabla_tpi.add_row().cells
         rc[0].text = str(pos)
         rc[1].text = str(fila['Deportista'])
         rc[2].text = f"{fila['TPI_Global']:.1f}%"
-        
-    doc_grupal.add_paragraph("") 
-        
+
+    doc_grupal.add_paragraph("")
+
     doc_grupal.add_heading("Comentarios del Podio (Adherencia):", level=2)
     medallas = {1: "🥇", 2: "🥈", 3: "🥉"}
     # PUNTO 4: diff_hist del tiempo total, destino grupal
@@ -1588,50 +1801,105 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         comentario = generar_comentario(fila, 'TPI', pos,
                                         diff_hist_mins=diff, destino='grupal')
         doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {comentario}")
-        
-    doc_grupal.add_page_break() 
 
-    # --- PÁGINAS 4 a 7: TOP 15 POR TIEMPO Y DISCIPLINAS ---
-    # PUNTO 2: bloques_tops ahora incluye hoja_hist como 4ª columna
-    bloques_tops = [
-        ("⏱️ 5. TOP 15 TIEMPO TOTAL", 'T_Mins_Real', 'General',   'TIEMPO TOTAL'),
-        ("🏊‍♂️ 6. TOP 15 NATACIÓN",   'N_Mins_Real', 'Natación',  'NATACION'),
-        ("🚴‍♂️ 7. TOP 15 CICLISMO",   'B_Mins_Real', 'Bicicleta', 'BICICLETA'),
-        ("🏃‍♂️ 8. TOP 15 TROTE",      'R_Mins_Real', 'Trote',     'TROTE')
-    ]
-    
-    for titulo, columna, categoria_frase, hoja_hist in bloques_tops:
-        doc_grupal.add_heading(titulo, level=1)
-        doc_grupal.add_paragraph("") 
-        
+    doc_grupal.add_paragraph("")
+    agregar_nota_record('TPI Global')
+    doc_grupal.add_page_break()
+
+    # --- PÁGINA 4: TOP 5 TIEMPO TOTAL (independiente, no pertenece a una disciplina) ---
+    doc_grupal.add_heading("⏱️ 5. TOP 5 TIEMPO TOTAL", level=1)
+    doc_grupal.add_paragraph("")
+
+    tabla_tiempo_total = doc_grupal.add_table(rows=1, cols=3)
+    tabla_tiempo_total.style = 'Light Grid Accent 1'
+    ajustar_anchos_y_centrar_tabla(tabla_tiempo_total, [Inches(0.5), Inches(3.5), Inches(1.5)])
+    ct = tabla_tiempo_total.rows[0].cells
+    ct[0].text = 'Pos.'
+    ct[1].text = 'Deportista'
+    ct[2].text = 'Tiempo'
+
+    df_tiempo_total = df_semanal_procesado[df_semanal_procesado['T_Mins_Real'] > 0].sort_values(by='T_Mins_Real', ascending=False).head(5)
+    for pos, (_, fila) in enumerate(df_tiempo_total.iterrows(), 1):
+        rc = tabla_tiempo_total.add_row().cells
+        rc[0].text = str(pos)
+        rc[1].text = str(fila['Deportista'])
+        rc[2].text = to_hhmm_display(fila['T_Mins_Real'])
+
+    doc_grupal.add_paragraph("")
+    doc_grupal.add_heading("Comentarios del Podio (General):", level=2)
+    for pos, (_, fila) in enumerate(df_tiempo_total.head(3).iterrows(), 1):
+        mk = fila['MatchKey']
+        diff = calcular_diff_hist(fila, mk, 'TIEMPO TOTAL', 'T_Mins_Real')
+        comentario = generar_comentario(fila, 'General', pos,
+                                        diff_hist_mins=diff, destino='grupal')
+        doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {comentario}")
+
+    doc_grupal.add_paragraph("")
+    agregar_nota_record('Tiempo Total')
+    doc_grupal.add_page_break()
+
+    # --- PÁGINAS 5 a 7: MÉTRICAS AGRUPADAS POR DISCIPLINA ---
+    # Cada grupo: Tiempo Acumulado (motor narrativo de siempre) + métricas
+    # nuevas (distancia, salida más larga, velocidad, desnivel donde aplica).
+    def agregar_bloque_tiempo_disciplina(titulo, columna, categoria_frase, hoja_hist, nombre_metrica_record):
+        doc_grupal.add_heading(titulo, level=2)
+        doc_grupal.add_paragraph("")
+
         tabla_disc = doc_grupal.add_table(rows=1, cols=3)
         tabla_disc.style = 'Light Grid Accent 1'
         ajustar_anchos_y_centrar_tabla(tabla_disc, [Inches(0.5), Inches(3.5), Inches(1.5)])
-        
+
         cd = tabla_disc.rows[0].cells
         cd[0].text = 'Pos.'
         cd[1].text = 'Deportista'
         cd[2].text = 'Tiempo'
-        
-        df_disc = df_semanal_procesado[df_semanal_procesado[columna] > 0].sort_values(by=columna, ascending=False).head(15)
+
+        df_disc = df_semanal_procesado[df_semanal_procesado[columna] > 0].sort_values(by=columna, ascending=False).head(5)
         for pos, (_, fila) in enumerate(df_disc.iterrows(), 1):
             rc = tabla_disc.add_row().cells
             rc[0].text = str(pos)
             rc[1].text = str(fila['Deportista'])
             rc[2].text = to_hhmm_display(fila[columna])
-            
-        doc_grupal.add_paragraph("") 
-            
-        doc_grupal.add_heading(f"Comentarios del Podio ({categoria_frase}):", level=2)
-        # PUNTO 5: diff_hist calculado para la disciplina específica del ranking
+
+        doc_grupal.add_paragraph("")
+
         for pos, (_, fila) in enumerate(df_disc.head(3).iterrows(), 1):
             mk = fila['MatchKey']
             diff = calcular_diff_hist(fila, mk, hoja_hist, columna)
             comentario = generar_comentario(fila, categoria_frase, pos,
                                             diff_hist_mins=diff, destino='grupal')
             doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {comentario}")
-        
-        doc_grupal.add_page_break()
+
+        doc_grupal.add_paragraph("")
+        agregar_nota_record(nombre_metrica_record)
+
+    # --- 6. MÉTRICAS DE NATACIÓN ---
+    doc_grupal.add_heading("6. 🏊‍♂️ Métricas de Natación", level=1)
+    agregar_bloque_tiempo_disciplina("Top 5 Tiempo Acumulado — Natación", 'N_Mins_Real', 'Natación', 'NATACION', 'Tiempo Natación')
+    agregar_seccion_metrica_nueva("Top 5 Distancia Acumulada — Natación", 'N_Km_Real', fmt_km, 'Distancia', 'distancia_natacion_grupal', 'Distancia Natación')
+    doc_grupal.add_page_break()
+
+    # --- 7. MÉTRICAS DE CICLISMO ---
+    doc_grupal.add_heading("7. 🚴‍♂️ Métricas de Ciclismo", level=1)
+    agregar_bloque_tiempo_disciplina("Top 5 Tiempo Acumulado — Ciclismo", 'B_Mins_Real', 'Bicicleta', 'BICICLETA', 'Tiempo Ciclismo')
+    agregar_seccion_metrica_nueva("Top 5 Distancia Acumulada — Ciclismo", 'B_Km_Real', fmt_km, 'Distancia', 'distancia_ciclismo_grupal', 'Distancia Ciclismo')
+    agregar_seccion_metrica_nueva("Top 5 Salida Individual Más Larga — Ciclismo", 'B_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_ciclismo_grupal', 'Salida Más Larga Ciclismo')
+    doc_grupal.add_page_break()
+    agregar_seccion_metrica_nueva("Top 5 Velocidad Promedio — Ciclismo", 'B_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_ciclismo_grupal', 'Velocidad Promedio Ciclismo')
+    agregar_seccion_metrica_nueva("Top 5 Velocidad Máxima — Ciclismo", 'B_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_ciclismo_grupal', 'Velocidad Máxima Ciclismo')
+    agregar_seccion_metrica_nueva("Top 5 Desnivel Acumulado — Ciclismo", 'B_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_ciclismo_grupal', 'Desnivel Ciclismo')
+    doc_grupal.add_page_break()
+
+    # --- 8. MÉTRICAS DE TROTE ---
+    doc_grupal.add_heading("8. 🏃‍♂️ Métricas de Trote", level=1)
+    agregar_bloque_tiempo_disciplina("Top 5 Tiempo Acumulado — Trote", 'R_Mins_Real', 'Trote', 'TROTE', 'Tiempo Trote')
+    agregar_seccion_metrica_nueva("Top 5 Distancia Acumulada — Trote", 'R_Km_Real', fmt_km, 'Distancia', 'distancia_trote_grupal', 'Distancia Trote')
+    agregar_seccion_metrica_nueva("Top 5 Salida Individual Más Larga — Trote", 'R_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_trote_grupal', 'Salida Más Larga Trote')
+    doc_grupal.add_page_break()
+    agregar_seccion_metrica_nueva("Top 5 Velocidad Promedio — Trote", 'R_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_trote_grupal', 'Velocidad Promedio Trote')
+    agregar_seccion_metrica_nueva("Top 5 Velocidad Máxima — Trote", 'R_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_trote_grupal', 'Velocidad Máxima Trote')
+    agregar_seccion_metrica_nueva("Top 5 Desnivel Acumulado — Trote", 'R_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_trote_grupal', 'Desnivel Trote')
+    doc_grupal.add_page_break()
 
     # --- PÁGINA 8: ESTRATEGIA Y CONCLUSIONES ---
     doc_grupal.add_heading("💡 9. Insights Estratégicos", level=1)
