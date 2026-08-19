@@ -8,7 +8,7 @@ except ImportError:
     gspread = None
     Credentials = None
 
-st.set_page_config(page_title="Portal Atletas - Metri KM", page_icon="🏃‍♂️", layout="centered")
+st.set_page_config(page_title="Portal Atletas - Club TYM", page_icon="🏃‍♂️", layout="centered")
 
 # =====================================================================
 # 1. CREDENCIALES DE STRAVA
@@ -69,7 +69,7 @@ with col2:
     try:
         st.image("logo_metrikm.png", use_container_width=True)
     except:
-        st.markdown("### Metri KM - TYM")
+        st.markdown("### Club TYM Triatlón")
 
 st.markdown("<h2 style='text-align: center;'>Portal de Sincronización</h2>", unsafe_allow_html=True)
 st.markdown("<p style='text-align: center;'>Vincula tu cuenta de Strava para automatizar tu reporte semanal del Club TYM.</p>", unsafe_allow_html=True)
@@ -90,7 +90,7 @@ if not codigo_auth:
     if nombre_atleta:
         # En el enlace, pegamos su nombre en el parámetro "state" para no perderlo
         auth_url = f"https://www.strava.com/oauth/authorize?client_id={CLIENT_ID}&response_type=code&redirect_uri={REDIRECT_URI}&scope=activity:read_all&state={nombre_atleta}"
-        st.link_button("🔗 Paso 2: Conectar mi Strava con Metri KM", auth_url, use_container_width=True)
+        st.link_button("🔗 Paso 2: Conectar mi Strava con el Club TYM", auth_url, use_container_width=True)
 
 else:
     st.warning(f"Procesando llaves de seguridad para: **{atleta_matchkey}**...")
