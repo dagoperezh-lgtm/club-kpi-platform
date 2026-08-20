@@ -261,6 +261,16 @@ import random
 
 PILAS_COMENTARIOS = {}
 
+# Registro de frases ya entregadas a cada atleta dentro del reporte que se
+# está generando ahora mismo (se reinicia al comenzar cada reporte). Evita
+# que un mismo atleta reciba la frase idéntica dos veces en el mismo
+# documento (ej. en la sección "Completos" y luego en "Ciclismo").
+HISTORIAL_FRASES_ATLETA = {}
+
+def reiniciar_historial_frases():
+    global HISTORIAL_FRASES_ATLETA
+    HISTORIAL_FRASES_ATLETA = {}
+
 # -----------------------------------------------------------------------------
 # 3.1 CONSTANTES Y CLASIFICADORES
 # -----------------------------------------------------------------------------
@@ -297,13 +307,42 @@ def clasificar_contexto_disciplinas(mins_n, mins_b, mins_r):
         return 'sin_actividad', faltantes
     return 'incompleto', faltantes
 
-def obtener_frase_base(clave, pool_frases):
+def obtener_frase_base(clave, pool_frases, atleta=None):
     global PILAS_COMENTARIOS
     if clave not in PILAS_COMENTARIOS or not PILAS_COMENTARIOS[clave]:
         temp = [str(f) for f in pool_frases]
         random.shuffle(temp)
         PILAS_COMENTARIOS[clave] = temp
-    return PILAS_COMENTARIOS[clave].pop()
+
+    if atleta is None:
+        return PILAS_COMENTARIOS[clave].pop()
+
+    # Modo con memoria por atleta: evita repetirle la misma frase dos veces
+    # dentro de este mismo reporte, aunque la pila ya se haya barajado de nuevo.
+    usadas = HISTORIAL_FRASES_ATLETA.setdefault(atleta, {}).setdefault(clave, set())
+    pila = PILAS_COMENTARIOS[clave]
+    for i in range(len(pila) - 1, -1, -1):
+        if pila[i] not in usadas:
+            frase = pila.pop(i)
+            usadas.add(frase)
+            return frase
+
+    # Todo lo que quedaba en la pila ya se le entregó a este atleta antes:
+    # se repone la pila completa y se reintenta.
+    temp = [str(f) for f in pool_frases]
+    random.shuffle(temp)
+    PILAS_COMENTARIOS[clave] = temp
+    for i in range(len(temp) - 1, -1, -1):
+        if temp[i] not in usadas:
+            frase = temp.pop(i)
+            usadas.add(frase)
+            return frase
+
+    # El pool es más chico que la cantidad de veces que este atleta aparece
+    # en el reporte: ya usó todas las frases disponibles, se acepta repetir.
+    frase = temp.pop()
+    usadas.add(frase)
+    return frase
 
 # -----------------------------------------------------------------------------
 # 3.2 BANCOS DE FRASES CONTEXTUALES
@@ -355,6 +394,9 @@ FRASES = {
         "{atleta} debuta en el registro semanal. Desde aquí se construye la base de datos personal.",
         "{atleta} deja su primera huella en el Maestro. La próxima semana ya hay con qué comparar.",
         "{atleta} aparece por primera vez en la tabla. Todo historial empieza con una primera semana.",
+        "{atleta} suma su primer registro al Maestro. El seguimiento arranca desde esta semana.",
+        "{atleta} inaugura su ficha en el sistema. Lo que viene se medirá contra este punto de partida.",
+        "{atleta} se estrena en el historial del club. A partir de aquí queda todo registrado.",
     ],
 
     # -------------------------------------------------------------------------
@@ -389,6 +431,8 @@ FRASES = {
         "Bienvenido al seguimiento semanal. Este registro es el punto de partida de tu historial personal.",
         "Primera semana en el sistema. La próxima ya tendrás con qué compararte.",
         "Debut en el Maestro. A partir de ahora cada semana suma a tu base de datos personal.",
+        "Tu historial arranca hoy. Cada semana que sigue se compara contra este primer registro.",
+        "Primer registro guardado. De aquí en adelante puedes seguir tu propia evolución.",
     ],
 
     # -------------------------------------------------------------------------
@@ -689,21 +733,21 @@ def generar_comentario(datos_de_fila, nombre_categoria, rank_posicion,
     clave_estado = f'estado_{estado}_{destino}'
     pool_estado = FRASES.get(clave_estado, FRASES.get(f'estado_{estado}_grupal', []))
     if pool_estado:
-        frase = obtener_frase_base(clave_estado, pool_estado)
+        frase = obtener_frase_base(clave_estado, pool_estado, atleta=atleta)
         comentarios.append(frase.replace('{atleta}', atleta).replace('{tiempo}', tiempo))
 
     # BLOQUE 2: TPI — NO reemplaza {atleta} porque las frases no lo contienen
     clave_tpi = f'tpi_{zona}_{destino}'
     pool_tpi = FRASES.get(clave_tpi, FRASES.get(f'tpi_{zona}_grupal', []))
     if pool_tpi:
-        frase = obtener_frase_base(clave_tpi, pool_tpi)
+        frase = obtener_frase_base(clave_tpi, pool_tpi, atleta=atleta)
         comentarios.append(frase.replace('{tiempo}', tiempo))
 
     # BLOQUE 3: DISCIPLINAS — NO reemplaza {atleta}, solo {faltantes}
     clave_disc = f'{contexto_disc}_{destino}'
     pool_disc = FRASES.get(clave_disc, FRASES.get(f'{contexto_disc}_grupal', []))
     if pool_disc:
-        frase = obtener_frase_base(clave_disc, pool_disc)
+        frase = obtener_frase_base(clave_disc, pool_disc, atleta=atleta)
         comentarios.append(
             frase.replace('{tiempo}', tiempo)
                  .replace('{faltantes}', faltantes_str)
@@ -719,7 +763,7 @@ def generar_comentario(datos_de_fila, nombre_categoria, rank_posicion,
         clave_especifica = mapa_disc[nombre_categoria]
         pool_esp = FRASES.get(clave_especifica, [])
         if pool_esp:
-            frase = obtener_frase_base(clave_especifica, pool_esp)
+            frase = obtener_frase_base(clave_especifica, pool_esp, atleta=atleta)
             comentarios.append(frase.replace('{tiempo}', tiempo))
 
     comentario_final = ' '.join(comentarios)
@@ -966,10 +1010,17 @@ def formatear_valor_record(valor, tipo):
 def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana):
     """
     Mantiene la hoja 'Records_Club': la mejor marca histórica lograda en
-    cada métrica, con el atleta y el mes/año en que se logró. Solo se
-    actualiza si el valor de esta semana supera al récord ya guardado;
-    si esta semana no trae el dato (ej. modo Excel manual para una
-    métrica nueva), el récord existente se conserva intacto.
+    cada métrica, con el atleta, la fecha exacta en que se logró y la
+    etiqueta de semana (ej. 'Sem 34') del procesamiento que la estableció.
+    Solo se actualiza si el valor de esta semana supera al récord ya
+    guardado; si esta semana no trae el dato (ej. modo Excel manual para
+    una métrica nueva), el récord existente se conserva intacto.
+
+    'Semana_Record' es la señal exacta de "¿se batió justo en este
+    procesamiento?": se fija aquí, en el momento de la comparación, en
+    vez de inferirse después comparando meses (lo que hacía que un récord
+    de una semana anterior del mismo mes calendario reapareciera como
+    "¡NUEVO RÉCORD!" en cada reporte siguiente).
     """
     nombre_normalizado_buscado = clean_string('Records_Club')
     hoja_existente = None
@@ -985,11 +1036,12 @@ def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_sema
                 'valor_numerico': fila.get('Valor_Numerico'),
                 'valor_mostrado': fila.get('Récord'),
                 'deportista': fila.get('Deportista'),
-                'mes_ano': fila.get('Mes_Año'),
+                'fecha': fila.get('Fecha'),
+                'semana': fila.get('Semana_Record'),
             }
 
     ahora = datetime.now(ZoneInfo("America/Santiago"))
-    mes_ano_actual = f"{MESES_ES[ahora.month]} {ahora.year}"
+    fecha_actual = f"{ahora.day} de {MESES_ES[ahora.month].lower()} de {ahora.year}"
 
     filas_finales = []
     for nombre_metrica, columna, tipo in METRICAS_RECORD:
@@ -1001,7 +1053,8 @@ def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_sema
                 filas_finales.append({
                     'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
                     'Valor_Numerico': record_previo['valor_numerico'],
-                    'Deportista': record_previo['deportista'], 'Mes_Año': record_previo['mes_ano'],
+                    'Deportista': record_previo['deportista'], 'Fecha': record_previo['fecha'],
+                    'Semana_Record': record_previo['semana'],
                 })
             continue
 
@@ -1022,13 +1075,15 @@ def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_sema
                 'Récord': formatear_valor_record(valor_max_semana, tipo),
                 'Valor_Numerico': round(float(valor_max_semana), 4),
                 'Deportista': deportista_max_semana,
-                'Mes_Año': mes_ano_actual,
+                'Fecha': fecha_actual,
+                'Semana_Record': etiqueta_semana,
             })
         elif record_previo is not None:
             filas_finales.append({
                 'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
                 'Valor_Numerico': record_previo['valor_numerico'],
-                'Deportista': record_previo['deportista'], 'Mes_Año': record_previo['mes_ano'],
+                'Deportista': record_previo['deportista'], 'Fecha': record_previo['fecha'],
+                'Semana_Record': record_previo['semana'],
             })
         # Si no hay valor esta semana y tampoco había récord previo, todavía no hay
         # récord para esa métrica: no se agrega fila (evita mostrar un 0 falso).
@@ -1444,7 +1499,12 @@ def generar_grafico_distribucion(mins_natacion, mins_ciclismo, mins_trote):
     return buf
 
 def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado, etiqueta_semana):
-    
+
+    # Reinicia la memoria de frases por atleta al comenzar un reporte nuevo,
+    # para que la protección contra repetición no arrastre estado de una
+    # ejecución anterior (ej. una corrida de pruebas previa).
+    reiniciar_historial_frases()
+
     # =========================================================================
     # FASE 2: PRE-CÁLCULOS MATEMÁTICOS PARA ANÁLISIS COMPARATIVO
     # =========================================================================
@@ -1640,14 +1700,14 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
             return None
         fila = fila.iloc[0]
 
-        ahora = datetime.now(ZoneInfo("America/Santiago"))
-        mes_ano_actual = f"{MESES_ES[ahora.month]} {ahora.year}"
-
         return {
             'valor_mostrado': fila['Récord'],
             'deportista': fila['Deportista'],
-            'mes_ano': fila['Mes_Año'],
-            'es_nuevo': fila['Mes_Año'] == mes_ano_actual,
+            'fecha': fila.get('Fecha'),
+            # Comparación exacta contra la semana que se está reportando ahora
+            # (no contra el mes calendario): evita que un récord logrado en
+            # una semana anterior del mismo mes reaparezca como "nuevo".
+            'es_nuevo': fila.get('Semana_Record') == etiqueta_semana,
         }
 
     def agregar_nota_record(nombre_metrica):
@@ -1657,13 +1717,13 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         p_record = doc_grupal.add_paragraph()
         if info['es_nuevo']:
             run_record = p_record.add_run(
-                f"🏆 ¡NUEVO RÉCORD DEL CLUB! {info['deportista']} — {info['valor_mostrado']} ({info['mes_ano']})"
+                f"🏆 ¡NUEVO RÉCORD DEL CLUB! {info['deportista']} — {info['valor_mostrado']} ({info['fecha']})"
             )
             run_record.bold = True
             run_record.font.color.rgb = RGBColor(192, 0, 0)
         else:
             run_record = p_record.add_run(
-                f"🏆 Récord histórico del club: {info['deportista']} — {info['valor_mostrado']} ({info['mes_ano']})"
+                f"🏆 Récord histórico del club: {info['deportista']} — {info['valor_mostrado']} (logrado el {info['fecha']})"
             )
             run_record.bold = True
             run_record.italic = True
@@ -1711,8 +1771,9 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
 
         for pos, (_, fila) in enumerate(df_top_metrica.head(3).iterrows(), 1):
             valor_txt = formatear_valor_fn(fila[columna_valor])
-            frase = obtener_frase_base(clave_frase, FRASES.get(clave_frase, []))
-            frase = frase.replace('{atleta}', str(fila['Deportista'])).replace('{valor}', valor_txt)
+            atleta_fila = str(fila['Deportista'])
+            frase = obtener_frase_base(clave_frase, FRASES.get(clave_frase, []), atleta=atleta_fila)
+            frase = frase.replace('{atleta}', atleta_fila).replace('{valor}', valor_txt)
             doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {frase}")
 
         doc_grupal.add_paragraph("")
