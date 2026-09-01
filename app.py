@@ -1741,7 +1741,7 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
 
     def agregar_seccion_metrica_nueva(titulo, columna_valor, formatear_valor_fn, unidad_header, clave_frase, nombre_metrica_record):
         """
-        Agrega una sección TOP 5 completa (tabla + comentarios + récord) para
+        Agrega una sección TOP 10 completa (tabla + comentarios + récord) para
         una métrica nueva (distancia, velocidad, desnivel). Si esta semana no
         trae el dato (modo Excel manual), no agrega nada.
         """
@@ -1759,7 +1759,7 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         c_m[1].text = 'Deportista'
         c_m[2].text = unidad_header
 
-        df_top_metrica = df_semanal_procesado[df_semanal_procesado[columna_valor] > 0].sort_values(by=columna_valor, ascending=False).head(5)
+        df_top_metrica = df_semanal_procesado[df_semanal_procesado[columna_valor] > 0].sort_values(by=columna_valor, ascending=False).head(10)
 
         for pos, (_, fila) in enumerate(df_top_metrica.iterrows(), 1):
             rc = tabla_metrica.add_row().cells
@@ -1868,8 +1868,8 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     
     doc_grupal.add_page_break() 
 
-    # --- PÁGINA 2: TOP 5 COMPLETOS ---
-    doc_grupal.add_heading("3. TOP 5 TRIATLETAS COMPLETOS", level=1)
+    # --- PÁGINA 2: TRIATLETAS COMPLETOS (todos los que cumplen, sin tope fijo) ---
+    doc_grupal.add_heading("3. TRIATLETAS COMPLETOS", level=1)
     doc_grupal.add_paragraph("(Entrenamiento registrado en las 3 disciplinas)")
     
     tabla_completos = doc_grupal.add_table(rows=1, cols=6)
@@ -1887,7 +1887,9 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     cc[5].text = 'Trote'
     
     df_completos = df_semanal_procesado[df_semanal_procesado['Es_Completo'] == True]
-    df_top_completos = df_completos.sort_values(by='T_Mins_Real', ascending=False).head(5)
+    # Sin tope fijo: se listan todos los que efectivamente entrenaron las 3
+    # disciplinas esta semana, sean menos o más de 10.
+    df_top_completos = df_completos.sort_values(by='T_Mins_Real', ascending=False)
     
     for pos, (_, fila) in enumerate(df_top_completos.iterrows(), 1):
         rc = tabla_completos.add_row().cells
@@ -1911,8 +1913,8 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         
     doc_grupal.add_page_break() 
 
-    # --- PÁGINA 3: TOP 5 ADHERENCIA AL PLAN ---
-    doc_grupal.add_heading("📈 4. TOP 5 ADHERENCIA AL PLAN (TPI GLOBAL)", level=1)
+    # --- PÁGINA 3: TOP 10 ADHERENCIA AL PLAN ---
+    doc_grupal.add_heading("📈 4. TOP 10 ADHERENCIA AL PLAN (TPI GLOBAL)", level=1)
     doc_grupal.add_paragraph("")
 
     # Filtro estricto para Adherencia
@@ -1924,7 +1926,7 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         return True
 
     df_elegibles_tpi = df_semanal_procesado[df_semanal_procesado.apply(es_elegible_para_podio_tpi, axis=1)]
-    df_ranking_tpi = df_elegibles_tpi.sort_values(by='TPI_Global', ascending=False).head(5)
+    df_ranking_tpi = df_elegibles_tpi.sort_values(by='TPI_Global', ascending=False).head(10)
 
     tabla_tpi = doc_grupal.add_table(rows=1, cols=3)
     tabla_tpi.style = 'Light Grid Accent 1'
@@ -1957,8 +1959,8 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     agregar_nota_record('TPI Global')
     doc_grupal.add_page_break()
 
-    # --- PÁGINA 4: TOP 5 TIEMPO TOTAL (independiente, no pertenece a una disciplina) ---
-    doc_grupal.add_heading("⏱️ 5. TOP 5 TIEMPO TOTAL", level=1)
+    # --- PÁGINA 4: TOP 10 TIEMPO TOTAL (independiente, no pertenece a una disciplina) ---
+    doc_grupal.add_heading("⏱️ 5. TOP 10 TIEMPO TOTAL", level=1)
     doc_grupal.add_paragraph("")
 
     tabla_tiempo_total = doc_grupal.add_table(rows=1, cols=3)
@@ -1969,7 +1971,7 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     ct[1].text = 'Deportista'
     ct[2].text = 'Tiempo'
 
-    df_tiempo_total = df_semanal_procesado[df_semanal_procesado['T_Mins_Real'] > 0].sort_values(by='T_Mins_Real', ascending=False).head(5)
+    df_tiempo_total = df_semanal_procesado[df_semanal_procesado['T_Mins_Real'] > 0].sort_values(by='T_Mins_Real', ascending=False).head(10)
     for pos, (_, fila) in enumerate(df_tiempo_total.iterrows(), 1):
         rc = tabla_tiempo_total.add_row().cells
         rc[0].text = str(pos)
@@ -2005,7 +2007,7 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         cd[1].text = 'Deportista'
         cd[2].text = 'Tiempo'
 
-        df_disc = df_semanal_procesado[df_semanal_procesado[columna] > 0].sort_values(by=columna, ascending=False).head(5)
+        df_disc = df_semanal_procesado[df_semanal_procesado[columna] > 0].sort_values(by=columna, ascending=False).head(10)
         for pos, (_, fila) in enumerate(df_disc.iterrows(), 1):
             rc = tabla_disc.add_row().cells
             rc[0].text = str(pos)
@@ -2026,30 +2028,30 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
 
     # --- 6. MÉTRICAS DE NATACIÓN ---
     doc_grupal.add_heading("6. 🏊‍♂️ Métricas de Natación", level=1)
-    agregar_bloque_tiempo_disciplina("Top 5 Tiempo Acumulado — Natación", 'N_Mins_Real', 'Natación', 'NATACION', 'Tiempo Natación')
-    agregar_seccion_metrica_nueva("Top 5 Distancia Acumulada — Natación", 'N_Km_Real', fmt_km, 'Distancia', 'distancia_natacion_grupal', 'Distancia Natación')
+    agregar_bloque_tiempo_disciplina("Top 10 Tiempo Acumulado — Natación", 'N_Mins_Real', 'Natación', 'NATACION', 'Tiempo Natación')
+    agregar_seccion_metrica_nueva("Top 10 Distancia Acumulada — Natación", 'N_Km_Real', fmt_km, 'Distancia', 'distancia_natacion_grupal', 'Distancia Natación')
     doc_grupal.add_page_break()
 
     # --- 7. MÉTRICAS DE CICLISMO ---
     doc_grupal.add_heading("7. 🚴‍♂️ Métricas de Ciclismo", level=1)
-    agregar_bloque_tiempo_disciplina("Top 5 Tiempo Acumulado — Ciclismo", 'B_Mins_Real', 'Bicicleta', 'BICICLETA', 'Tiempo Ciclismo')
-    agregar_seccion_metrica_nueva("Top 5 Distancia Acumulada — Ciclismo", 'B_Km_Real', fmt_km, 'Distancia', 'distancia_ciclismo_grupal', 'Distancia Ciclismo')
-    agregar_seccion_metrica_nueva("Top 5 Salida Individual Más Larga — Ciclismo", 'B_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_ciclismo_grupal', 'Salida Más Larga Ciclismo')
+    agregar_bloque_tiempo_disciplina("Top 10 Tiempo Acumulado — Ciclismo", 'B_Mins_Real', 'Bicicleta', 'BICICLETA', 'Tiempo Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Distancia Acumulada — Ciclismo", 'B_Km_Real', fmt_km, 'Distancia', 'distancia_ciclismo_grupal', 'Distancia Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Salida Individual Más Larga — Ciclismo", 'B_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_ciclismo_grupal', 'Salida Más Larga Ciclismo')
     doc_grupal.add_page_break()
-    agregar_seccion_metrica_nueva("Top 5 Velocidad Promedio — Ciclismo", 'B_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_ciclismo_grupal', 'Velocidad Promedio Ciclismo')
-    agregar_seccion_metrica_nueva("Top 5 Velocidad Máxima — Ciclismo", 'B_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_ciclismo_grupal', 'Velocidad Máxima Ciclismo')
-    agregar_seccion_metrica_nueva("Top 5 Desnivel Acumulado — Ciclismo", 'B_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_ciclismo_grupal', 'Desnivel Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Promedio — Ciclismo", 'B_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_ciclismo_grupal', 'Velocidad Promedio Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Máxima — Ciclismo", 'B_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_ciclismo_grupal', 'Velocidad Máxima Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Desnivel Acumulado — Ciclismo", 'B_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_ciclismo_grupal', 'Desnivel Ciclismo')
     doc_grupal.add_page_break()
 
     # --- 8. MÉTRICAS DE TROTE ---
     doc_grupal.add_heading("8. 🏃‍♂️ Métricas de Trote", level=1)
-    agregar_bloque_tiempo_disciplina("Top 5 Tiempo Acumulado — Trote", 'R_Mins_Real', 'Trote', 'TROTE', 'Tiempo Trote')
-    agregar_seccion_metrica_nueva("Top 5 Distancia Acumulada — Trote", 'R_Km_Real', fmt_km, 'Distancia', 'distancia_trote_grupal', 'Distancia Trote')
-    agregar_seccion_metrica_nueva("Top 5 Salida Individual Más Larga — Trote", 'R_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_trote_grupal', 'Salida Más Larga Trote')
+    agregar_bloque_tiempo_disciplina("Top 10 Tiempo Acumulado — Trote", 'R_Mins_Real', 'Trote', 'TROTE', 'Tiempo Trote')
+    agregar_seccion_metrica_nueva("Top 10 Distancia Acumulada — Trote", 'R_Km_Real', fmt_km, 'Distancia', 'distancia_trote_grupal', 'Distancia Trote')
+    agregar_seccion_metrica_nueva("Top 10 Salida Individual Más Larga — Trote", 'R_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_trote_grupal', 'Salida Más Larga Trote')
     doc_grupal.add_page_break()
-    agregar_seccion_metrica_nueva("Top 5 Velocidad Promedio — Trote", 'R_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_trote_grupal', 'Velocidad Promedio Trote')
-    agregar_seccion_metrica_nueva("Top 5 Velocidad Máxima — Trote", 'R_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_trote_grupal', 'Velocidad Máxima Trote')
-    agregar_seccion_metrica_nueva("Top 5 Desnivel Acumulado — Trote", 'R_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_trote_grupal', 'Desnivel Trote')
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Promedio — Trote", 'R_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_trote_grupal', 'Velocidad Promedio Trote')
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Máxima — Trote", 'R_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_trote_grupal', 'Velocidad Máxima Trote')
+    agregar_seccion_metrica_nueva("Top 10 Desnivel Acumulado — Trote", 'R_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_trote_grupal', 'Desnivel Trote')
     doc_grupal.add_page_break()
 
     # --- PÁGINA 8: ESTRATEGIA Y CONCLUSIONES ---
