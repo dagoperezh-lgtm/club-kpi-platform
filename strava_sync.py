@@ -10,6 +10,7 @@ Requiere en st.secrets:
     st.secrets["gcp_service_account"]
     st.secrets["google_sheet_url"]
 """
+import time
 import requests
 import streamlit as st
 import pandas as pd
@@ -42,6 +43,31 @@ MAPEO_TIPOS = {
 DISCIPLINAS = ["Natación", "Ciclismo", "Trote"]
 
 TZ_CHILE = ZoneInfo("America/Santiago")
+
+
+# -----------------------------------------------------------------------
+# REINTENTOS ANTE ERRORES TRANSITORIOS DE LA API DE GOOGLE
+# -----------------------------------------------------------------------
+def _es_error_transitorio(excepcion):
+    """Heurística simple: ¿es un error pasajero de Google (503/429/5xx) que vale la pena reintentar?"""
+    texto = str(excepcion)
+    return any(codigo in texto for codigo in ("503", "429", "500", "502", "504"))
+
+
+def _con_reintentos(func, intentos=3, espera_base=2):
+    """
+    Ejecuta func() reintentando ante errores transitorios de la API de Google
+    Sheets (ej. "503: The service is currently unavailable"), con espera
+    creciente entre intentos. Errores que no son transitorios (permisos,
+    hoja no encontrada, etc.) se relanzan de inmediato, sin reintentar.
+    """
+    for intento in range(1, intentos + 1):
+        try:
+            return func()
+        except Exception as e:
+            if intento == intentos or not _es_error_transitorio(e):
+                raise
+            time.sleep(espera_base * intento)
 
 
 # -----------------------------------------------------------------------
@@ -90,7 +116,7 @@ def obtener_hoja_boveda():
     if client is None:
         st.error("⚠️ No se pudo conectar a la bóveda de datos (Google Sheets).")
         return None
-    doc = client.open_by_url(st.secrets["google_sheet_url"])
+    doc = _con_reintentos(lambda: client.open_by_url(st.secrets["google_sheet_url"]))
     try:
         return doc.worksheet(NOMBRE_HOJA_BOVEDA)
     except gspread.exceptions.WorksheetNotFound:
@@ -104,7 +130,7 @@ def leer_atletas_boveda():
     hoja = obtener_hoja_boveda()
     if hoja is None:
         return {}, None
-    registros = hoja.get_all_records()
+    registros = _con_reintentos(hoja.get_all_records)
     boveda = {}
     for fila in registros:
         nombre = fila.get("Atleta")
@@ -146,9 +172,10 @@ def refrescar_token_si_necesario(atleta_matchkey, datos_token, hoja):
     nuevo_refresh = respuesta["refresh_token"]
     nuevo_expira = respuesta["expires_at"]
 
-    celda = hoja.find(atleta_matchkey, in_column=1)
+    celda = _con_reintentos(lambda: hoja.find(atleta_matchkey, in_column=1))
     if celda:
-        hoja.update(f"A{celda.row}:D{celda.row}", [[atleta_matchkey, nuevo_access, nuevo_refresh, str(nuevo_expira)]])
+        fila_valores = [atleta_matchkey, nuevo_access, nuevo_refresh, str(nuevo_expira)]
+        _con_reintentos(lambda: hoja.update(f"A{celda.row}:D{celda.row}", [fila_valores]))
 
     return nuevo_access
 
