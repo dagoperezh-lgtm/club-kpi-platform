@@ -14,6 +14,7 @@ import zipfile
 import unicodedata
 import random
 from datetime import time, datetime
+from zoneinfo import ZoneInfo
 
 # Librerías de Word
 from docx import Document
@@ -260,6 +261,16 @@ import random
 
 PILAS_COMENTARIOS = {}
 
+# Registro de frases ya entregadas a cada atleta dentro del reporte que se
+# está generando ahora mismo (se reinicia al comenzar cada reporte). Evita
+# que un mismo atleta reciba la frase idéntica dos veces en el mismo
+# documento (ej. en la sección "Completos" y luego en "Ciclismo").
+HISTORIAL_FRASES_ATLETA = {}
+
+def reiniciar_historial_frases():
+    global HISTORIAL_FRASES_ATLETA
+    HISTORIAL_FRASES_ATLETA = {}
+
 # -----------------------------------------------------------------------------
 # 3.1 CONSTANTES Y CLASIFICADORES
 # -----------------------------------------------------------------------------
@@ -296,13 +307,42 @@ def clasificar_contexto_disciplinas(mins_n, mins_b, mins_r):
         return 'sin_actividad', faltantes
     return 'incompleto', faltantes
 
-def obtener_frase_base(clave, pool_frases):
+def obtener_frase_base(clave, pool_frases, atleta=None):
     global PILAS_COMENTARIOS
     if clave not in PILAS_COMENTARIOS or not PILAS_COMENTARIOS[clave]:
         temp = [str(f) for f in pool_frases]
         random.shuffle(temp)
         PILAS_COMENTARIOS[clave] = temp
-    return PILAS_COMENTARIOS[clave].pop()
+
+    if atleta is None:
+        return PILAS_COMENTARIOS[clave].pop()
+
+    # Modo con memoria por atleta: evita repetirle la misma frase dos veces
+    # dentro de este mismo reporte, aunque la pila ya se haya barajado de nuevo.
+    usadas = HISTORIAL_FRASES_ATLETA.setdefault(atleta, {}).setdefault(clave, set())
+    pila = PILAS_COMENTARIOS[clave]
+    for i in range(len(pila) - 1, -1, -1):
+        if pila[i] not in usadas:
+            frase = pila.pop(i)
+            usadas.add(frase)
+            return frase
+
+    # Todo lo que quedaba en la pila ya se le entregó a este atleta antes:
+    # se repone la pila completa y se reintenta.
+    temp = [str(f) for f in pool_frases]
+    random.shuffle(temp)
+    PILAS_COMENTARIOS[clave] = temp
+    for i in range(len(temp) - 1, -1, -1):
+        if temp[i] not in usadas:
+            frase = temp.pop(i)
+            usadas.add(frase)
+            return frase
+
+    # El pool es más chico que la cantidad de veces que este atleta aparece
+    # en el reporte: ya usó todas las frases disponibles, se acepta repetir.
+    frase = temp.pop()
+    usadas.add(frase)
+    return frase
 
 # -----------------------------------------------------------------------------
 # 3.2 BANCOS DE FRASES CONTEXTUALES
@@ -354,6 +394,9 @@ FRASES = {
         "{atleta} debuta en el registro semanal. Desde aquí se construye la base de datos personal.",
         "{atleta} deja su primera huella en el Maestro. La próxima semana ya hay con qué comparar.",
         "{atleta} aparece por primera vez en la tabla. Todo historial empieza con una primera semana.",
+        "{atleta} suma su primer registro al Maestro. El seguimiento arranca desde esta semana.",
+        "{atleta} inaugura su ficha en el sistema. Lo que viene se medirá contra este punto de partida.",
+        "{atleta} se estrena en el historial del club. A partir de aquí queda todo registrado.",
     ],
 
     # -------------------------------------------------------------------------
@@ -388,6 +431,8 @@ FRASES = {
         "Bienvenido al seguimiento semanal. Este registro es el punto de partida de tu historial personal.",
         "Primera semana en el sistema. La próxima ya tendrás con qué compararte.",
         "Debut en el Maestro. A partir de ahora cada semana suma a tu base de datos personal.",
+        "Tu historial arranca hoy. Cada semana que sigue se compara contra este primer registro.",
+        "Primer registro guardado. De aquí en adelante puedes seguir tu propia evolución.",
     ],
 
     # -------------------------------------------------------------------------
@@ -537,6 +582,116 @@ FRASES = {
         "Trote: {tiempo} esta semana. El asfalto tiene sus propias reglas y este volumen las respeta.",
         "{tiempo} de carrera a pie. Aquí es donde muchos triatlones se ganan o se pierden.",
     ],
+
+    # -------------------------------------------------------------------------
+    # MÉTRICAS NUEVAS (Fase 3b) — un comentario simple por posición, con
+    # {atleta} y {valor}. Mismo mecanismo de "pila sin repetir" que el resto.
+    # -------------------------------------------------------------------------
+    'distancia_natacion_grupal': [
+        "{atleta} se metió al agua más que nadie esta semana con {valor} recorridos.",
+        "{atleta} acumuló {valor} en la piscina, un volumen que impone respeto.",
+        "{atleta} sigue construyendo base acuática: {valor} esta semana.",
+        "{atleta} lideró el volumen de natación con {valor}.",
+    ],
+    'distancia_natacion_individual': [
+        "Acumulaste {valor} en la piscina esta semana, un volumen que impone respeto.",
+        "Sigues construyendo base acuática: {valor} esta semana.",
+        "{valor} recorridos en el agua. Cada largo suma a tu base de fondo.",
+    ],
+    'distancia_ciclismo_grupal': [
+        "{atleta} acumuló {valor} sobre la bicicleta esta semana.",
+        "{atleta} devoró el asfalto: {valor} en total sobre dos ruedas.",
+        "{atleta} lideró el volumen de ciclismo con {valor} recorridos.",
+        "{atleta} se llevó el podio de kilómetros en bici con {valor}.",
+    ],
+    'distancia_ciclismo_individual': [
+        "Acumulaste {valor} sobre la bicicleta esta semana.",
+        "Devoraste el asfalto: {valor} en total sobre dos ruedas.",
+        "{valor} recorridos en bici. Ese volumen se traduce en capacidad para el resto de la carrera.",
+    ],
+    'distancia_trote_grupal': [
+        "{atleta} lideró el volumen de trote esta semana con {valor}.",
+        "{atleta} acumuló {valor} corriendo, un volumen destacado.",
+        "{atleta} se llevó el podio de kilómetros en trote con {valor}.",
+        "{atleta} sigue construyendo base de fondo: {valor} esta semana.",
+    ],
+    'distancia_trote_individual': [
+        "Acumulaste {valor} corriendo esta semana, un volumen destacado.",
+        "Sigues construyendo base de fondo: {valor} esta semana.",
+        "{valor} recorridos a pie. El último segmento se entrena así.",
+    ],
+    'salida_mas_larga_ciclismo_grupal': [
+        "{atleta} se mandó la salida más larga del grupo: {valor}.",
+        "{atleta} tuvo la rodada más extensa de la semana, con {valor}.",
+        "{atleta} demostró piernas de fondo con una salida de {valor}.",
+    ],
+    'salida_mas_larga_ciclismo_individual': [
+        "Tu salida más larga de la semana fue de {valor} — piernas de fondo.",
+        "Te mandaste una rodada de {valor}, la más extensa de tu semana.",
+    ],
+    'salida_mas_larga_trote_grupal': [
+        "{atleta} salió a correr más lejos que cualquiera esta semana: {valor}.",
+        "{atleta} tuvo el trote más largo de la semana, con {valor}.",
+        "{atleta} demostró resistencia con una salida de {valor}.",
+    ],
+    'salida_mas_larga_trote_individual': [
+        "Tu salida más larga de la semana fue de {valor} — buena resistencia.",
+        "Te fuiste a correr {valor} de una sola vez, tu trote más largo de la semana.",
+    ],
+    'velocidad_prom_ciclismo_grupal': [
+        "{atleta} mantuvo el ritmo más alto del pelotón: {valor} de promedio.",
+        "{atleta} pedaleó más rápido que nadie esta semana, a {valor} de promedio.",
+        "{atleta} lideró en velocidad promedio sobre la bici con {valor}.",
+    ],
+    'velocidad_prom_ciclismo_individual': [
+        "Tu velocidad promedio en bici esta semana fue de {valor}.",
+        "Pedaleaste a {valor} de promedio esta semana.",
+    ],
+    'velocidad_prom_trote_grupal': [
+        "{atleta} corrió al ritmo más rápido del equipo: {valor} de promedio.",
+        "{atleta} lideró en velocidad promedio en trote con {valor}.",
+        "{atleta} impuso el paso más exigente de la semana, a {valor}.",
+    ],
+    'velocidad_prom_trote_individual': [
+        "Tu velocidad promedio en trote esta semana fue de {valor}.",
+        "Corriste a {valor} de promedio esta semana.",
+    ],
+    'velocidad_max_ciclismo_grupal': [
+        "{atleta} tocó la velocidad más alta de la semana: {valor}.",
+        "{atleta} registró la punta de velocidad más alta en bici, {valor}, probablemente bajando algún cerro.",
+        "{atleta} se llevó el podio de velocidad máxima con {valor}.",
+    ],
+    'velocidad_max_ciclismo_individual': [
+        "Tu punta de velocidad más alta en bici esta semana fue {valor}.",
+        "Tocaste los {valor} en tu mejor tramo de la semana.",
+    ],
+    'velocidad_max_trote_grupal': [
+        "{atleta} tocó su punta de velocidad más alta en un sprint memorable: {valor}.",
+        "{atleta} registró la velocidad máxima más alta en trote esta semana: {valor}.",
+        "{atleta} se llevó el podio de velocidad máxima con {valor}.",
+    ],
+    'velocidad_max_trote_individual': [
+        "Tu punta de velocidad más alta en trote esta semana fue {valor}.",
+        "Tocaste los {valor} en tu mejor sprint de la semana.",
+    ],
+    'desnivel_ciclismo_grupal': [
+        "{atleta} se fue a buscar cada cerro disponible: {valor} de desnivel acumulado.",
+        "{atleta} lideró el desnivel en bici esta semana con {valor}.",
+        "{atleta} no le teme a la pendiente: {valor} de escalada acumulada.",
+    ],
+    'desnivel_ciclismo_individual': [
+        "Acumulaste {valor} de desnivel en bici esta semana.",
+        "No le temes a la pendiente: {valor} de escalada acumulada.",
+    ],
+    'desnivel_trote_grupal': [
+        "{atleta} buscó cada loma disponible en sus trotes: {valor} de desnivel acumulado.",
+        "{atleta} lideró el desnivel en trote esta semana con {valor}.",
+        "{atleta} no le teme a la pendiente: {valor} de escalada acumulada corriendo.",
+    ],
+    'desnivel_trote_individual': [
+        "Acumulaste {valor} de desnivel corriendo esta semana.",
+        "No le temes a la pendiente: {valor} de escalada acumulada.",
+    ],
 }
 
 # -----------------------------------------------------------------------------
@@ -578,21 +733,21 @@ def generar_comentario(datos_de_fila, nombre_categoria, rank_posicion,
     clave_estado = f'estado_{estado}_{destino}'
     pool_estado = FRASES.get(clave_estado, FRASES.get(f'estado_{estado}_grupal', []))
     if pool_estado:
-        frase = obtener_frase_base(clave_estado, pool_estado)
+        frase = obtener_frase_base(clave_estado, pool_estado, atleta=atleta)
         comentarios.append(frase.replace('{atleta}', atleta).replace('{tiempo}', tiempo))
 
     # BLOQUE 2: TPI — NO reemplaza {atleta} porque las frases no lo contienen
     clave_tpi = f'tpi_{zona}_{destino}'
     pool_tpi = FRASES.get(clave_tpi, FRASES.get(f'tpi_{zona}_grupal', []))
     if pool_tpi:
-        frase = obtener_frase_base(clave_tpi, pool_tpi)
+        frase = obtener_frase_base(clave_tpi, pool_tpi, atleta=atleta)
         comentarios.append(frase.replace('{tiempo}', tiempo))
 
     # BLOQUE 3: DISCIPLINAS — NO reemplaza {atleta}, solo {faltantes}
     clave_disc = f'{contexto_disc}_{destino}'
     pool_disc = FRASES.get(clave_disc, FRASES.get(f'{contexto_disc}_grupal', []))
     if pool_disc:
-        frase = obtener_frase_base(clave_disc, pool_disc)
+        frase = obtener_frase_base(clave_disc, pool_disc, atleta=atleta)
         comentarios.append(
             frase.replace('{tiempo}', tiempo)
                  .replace('{faltantes}', faltantes_str)
@@ -608,7 +763,7 @@ def generar_comentario(datos_de_fila, nombre_categoria, rank_posicion,
         clave_especifica = mapa_disc[nombre_categoria]
         pool_esp = FRASES.get(clave_especifica, [])
         if pool_esp:
-            frase = obtener_frase_base(clave_especifica, pool_esp)
+            frase = obtener_frase_base(clave_especifica, pool_esp, atleta=atleta)
             comentarios.append(frase.replace('{tiempo}', tiempo))
 
     comentario_final = ' '.join(comentarios)
@@ -807,6 +962,152 @@ def calcular_kpis_tym(df_real, df_plan, metas_globales):
 # semanas, inyecta la hoja de KPIs, redondea el CV a 2 decimales y aplica
 # un ordenamiento estricto y jerárquico a las pestañas del archivo final.
 # NUEVO: Genera y actualiza automáticamente la hoja 'Histórico_TPI'.
+# NUEVO (Fase 3a): Mantiene la hoja 'Records_Club' con la mejor marca
+# histórica de cada métrica (tiempo, distancia, velocidad, desnivel, TPI),
+# junto al atleta y el mes/año en que se logró.
+
+MESES_ES = {
+    1: 'Enero', 2: 'Febrero', 3: 'Marzo', 4: 'Abril', 5: 'Mayo', 6: 'Junio',
+    7: 'Julio', 8: 'Agosto', 9: 'Septiembre', 10: 'Octubre', 11: 'Noviembre', 12: 'Diciembre'
+}
+
+# (nombre_a_mostrar, columna_en_df_semana_actual, tipo_de_dato)
+# tipo_de_dato: 'tiempo' (HH:MM) | 'porcentaje' (XX.X%) | 'km' | 'kmh' | 'm'
+METRICAS_RECORD = [
+    ('TPI Global', 'TPI_Global', 'porcentaje'),
+    ('Tiempo Total', 'T_Mins_Real', 'tiempo'),
+    ('Tiempo Natación', 'N_Mins_Real', 'tiempo'),
+    ('Tiempo Ciclismo', 'B_Mins_Real', 'tiempo'),
+    ('Tiempo Trote', 'R_Mins_Real', 'tiempo'),
+    ('Distancia Natación', 'N_Km_Real', 'km'),
+    ('Distancia Ciclismo', 'B_Km_Real', 'km'),
+    ('Distancia Trote', 'R_Km_Real', 'km'),
+    ('Salida Más Larga Ciclismo', 'B_Salida_Mas_Larga_Km', 'km'),
+    ('Salida Más Larga Trote', 'R_Salida_Mas_Larga_Km', 'km'),
+    ('Velocidad Promedio Ciclismo', 'B_Vel_Prom_Kmh', 'kmh'),
+    ('Velocidad Promedio Trote', 'R_Vel_Prom_Kmh', 'kmh'),
+    ('Velocidad Máxima Ciclismo', 'B_Vel_Max_Kmh', 'kmh'),
+    ('Velocidad Máxima Trote', 'R_Vel_Max_Kmh', 'kmh'),
+    ('Desnivel Ciclismo', 'B_Desnivel_M', 'm'),
+    ('Desnivel Trote', 'R_Desnivel_M', 'm'),
+]
+
+
+def formatear_valor_record(valor, tipo):
+    if tipo == 'tiempo':
+        return to_hhmm_display(valor)
+    if tipo == 'porcentaje':
+        return f"{valor:.1f}%"
+    if tipo == 'km':
+        return f"{valor:.1f} km".replace('.', ',')
+    if tipo == 'kmh':
+        return f"{valor:.1f} km/h".replace('.', ',')
+    if tipo == 'm':
+        return f"{round(valor)} m"
+    return round(float(valor), 2)
+
+
+def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana):
+    """
+    Mantiene la hoja 'Records_Club': la mejor marca histórica lograda en
+    cada métrica, con el atleta, la fecha exacta en que se logró y la
+    etiqueta de semana (ej. 'Sem 34') del procesamiento que la estableció.
+    Solo se actualiza si el valor de esta semana supera al récord ya
+    guardado; si esta semana no trae el dato (ej. modo Excel manual para
+    una métrica nueva), el récord existente se conserva intacto.
+
+    'Semana_Record' es la señal exacta de "¿se batió justo en este
+    procesamiento?": se fija aquí, en el momento de la comparación, en
+    vez de inferirse después comparando meses (lo que hacía que un récord
+    de una semana anterior del mismo mes calendario reapareciera como
+    "¡NUEVO RÉCORD!" en cada reporte siguiente).
+    """
+    nombre_normalizado_buscado = clean_string('Records_Club')
+    hoja_existente = None
+    for nombre_real, df_hoja in dict_dfs_originales.items():
+        if clean_string(nombre_real) == nombre_normalizado_buscado:
+            hoja_existente = df_hoja
+            break
+
+    registros_previos = {}
+    if hoja_existente is not None:
+        for _, fila in hoja_existente.iterrows():
+            registros_previos[fila.get('Métrica')] = {
+                'valor_numerico': fila.get('Valor_Numerico'),
+                'valor_mostrado': fila.get('Récord'),
+                'deportista': fila.get('Deportista'),
+                'fecha': fila.get('Fecha'),
+                'semana': fila.get('Semana_Record'),
+            }
+
+    ahora = datetime.now(ZoneInfo("America/Santiago"))
+    fecha_actual = f"{ahora.day} de {MESES_ES[ahora.month].lower()} de {ahora.year}"
+
+    filas_finales = []
+    for nombre_metrica, columna, tipo in METRICAS_RECORD:
+        record_previo = registros_previos.get(nombre_metrica)
+
+        if columna not in df_semana_actual.columns:
+            # Esta semana no trae este dato; se conserva el récord previo tal cual (si existe)
+            if record_previo is not None:
+                filas_finales.append({
+                    'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
+                    'Valor_Numerico': record_previo['valor_numerico'],
+                    'Deportista': record_previo['deportista'], 'Fecha': record_previo['fecha'],
+                    'Semana_Record': record_previo['semana'],
+                })
+            continue
+
+        serie_semana = pd.to_numeric(df_semana_actual[columna], errors='coerce').fillna(0)
+        serie_semana_positiva = serie_semana[serie_semana > 0]
+
+        valor_previo = record_previo['valor_numerico'] if record_previo else None
+        valor_max_semana = None
+        deportista_max_semana = None
+        if not serie_semana_positiva.empty:
+            idx_max = serie_semana_positiva.idxmax()
+            valor_max_semana = serie_semana_positiva.loc[idx_max]
+            deportista_max_semana = df_semana_actual.loc[idx_max, 'Deportista']
+
+        if valor_max_semana is not None and (valor_previo is None or valor_max_semana > valor_previo):
+            filas_finales.append({
+                'Métrica': nombre_metrica,
+                'Récord': formatear_valor_record(valor_max_semana, tipo),
+                'Valor_Numerico': round(float(valor_max_semana), 4),
+                'Deportista': deportista_max_semana,
+                'Fecha': fecha_actual,
+                'Semana_Record': etiqueta_semana,
+            })
+        elif record_previo is not None:
+            filas_finales.append({
+                'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
+                'Valor_Numerico': record_previo['valor_numerico'],
+                'Deportista': record_previo['deportista'], 'Fecha': record_previo['fecha'],
+                'Semana_Record': record_previo['semana'],
+            })
+        # Si no hay valor esta semana y tampoco había récord previo, todavía no hay
+        # récord para esa métrica: no se agrega fila (evita mostrar un 0 falso).
+
+    return pd.DataFrame(filas_finales)
+
+
+def calcular_siguiente_etiqueta_semana(dict_dfs_maestro):
+    """
+    Revisa todas las hojas del Maestro y busca el número de semana más alto
+    ya guardado en columnas con formato 'Sem XX'. Devuelve la etiqueta de
+    la semana siguiente (ej: si la más alta guardada es 'Sem 32', devuelve
+    'Sem 33'). Si el Maestro todavía no tiene ninguna semana, empieza en
+    'Sem 01'.
+    """
+    patron_semana = re.compile(r'^SEM\s*(\d+)$', re.IGNORECASE)
+    numero_maximo = 0
+    for df_hoja in dict_dfs_maestro.values():
+        for columna in df_hoja.columns:
+            coincidencia = patron_semana.match(str(columna).strip())
+            if coincidencia:
+                numero_maximo = max(numero_maximo, int(coincidencia.group(1)))
+    return f"Sem {numero_maximo + 1:02d}"
+
 
 def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_semana):
     """
@@ -819,26 +1120,69 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
     # --- NUEVA EXPANSIÓN: ASEGURAR EXISTENCIA DE LA HOJA HISTÓRICO TPI ---
     # Verificamos si ya existe una hoja para el histórico de adherencia
     hoja_tpi_existente = any(clean_string(k) in ['HISTORICO_TPI', 'HISTÓRICO_TPI', 'HISTORICOTPI'] for k in dict_dfs_originales.keys())
-    
+
     if not hoja_tpi_existente:
         # Si no existe, la creamos como una hoja base con los deportistas de la semana actual
         df_historico_tpi = pd.DataFrame()
         df_historico_tpi['Deportista'] = df_semana_actual['Deportista']
         dict_dfs_originales['Histórico_TPI'] = df_historico_tpi
 
+    # --- NUEVA EXPANSIÓN (Fase 3a): HOJAS DE HISTÓRICO DE MÉTRICAS NUEVAS ---
+    # Solo se crean si esta semana viene con datos automáticos de Strava
+    # (columnas de distancia/velocidad/desnivel). En modo Excel manual esas
+    # columnas no existen, así que estas hojas simplemente no se tocan.
+    HOJAS_METRICAS_NUEVAS = [
+        ('Distancia_Natación', 'N_Km_Real'),
+        ('Distancia_Ciclismo', 'B_Km_Real'),
+        ('Distancia_Trote', 'R_Km_Real'),
+        ('Salida_Mas_Larga_Ciclismo', 'B_Salida_Mas_Larga_Km'),
+        ('Salida_Mas_Larga_Trote', 'R_Salida_Mas_Larga_Km'),
+        ('Velocidad_Prom_Ciclismo', 'B_Vel_Prom_Kmh'),
+        ('Velocidad_Prom_Trote', 'R_Vel_Prom_Kmh'),
+        ('Velocidad_Max_Ciclismo', 'B_Vel_Max_Kmh'),
+        ('Velocidad_Max_Trote', 'R_Vel_Max_Kmh'),
+        ('Desnivel_Ciclismo', 'B_Desnivel_M'),
+        ('Desnivel_Trote', 'R_Desnivel_M'),
+    ]
+    nombres_hojas_existentes_normalizados = {clean_string(k) for k in dict_dfs_originales.keys()}
+    for nombre_hoja_bonito, columna_datos in HOJAS_METRICAS_NUEVAS:
+        if columna_datos not in df_semana_actual.columns:
+            continue  # esta semana no trajo el dato (modo Excel manual), no crear la hoja
+        if clean_string(nombre_hoja_bonito) in nombres_hojas_existentes_normalizados:
+            continue  # ya existe, se actualizará con el resto del histórico
+        df_hoja_nueva = pd.DataFrame()
+        df_hoja_nueva['Deportista'] = df_semana_actual['Deportista']
+        df_hoja_nueva['Promedio'] = 0.0
+        dict_dfs_originales[nombre_hoja_bonito] = df_hoja_nueva
+
     # 1. Mapeo Extendido de Disciplinas (Sincronización de Pestañas)
+    # Cada entrada es (columna_en_df_semana_actual, tipo_de_dato):
+    #   'tiempo'     -> minutos, se muestra como HH:MM
+    #   'porcentaje' -> TPI/CV, se guarda como fracción (0-1.15) con 2 decimales
+    #   'numero'     -> km, km/h, metros de desnivel: número con 2 decimales, sin conversión
     mapeo_hojas_a_datos = {
-        'TIEMPO TOTAL': 'T_Mins_Real',
-        'NATACION': 'N_Mins_Real',
-        'NATACIÓN': 'N_Mins_Real',
-        'BICICLETA': 'B_Mins_Real',
-        'CICLISMO': 'B_Mins_Real',
-        'TROTE': 'R_Mins_Real',
-        'RUNNING': 'R_Mins_Real',
-        'CV': 'TPI_Global',
-        'HISTORICO_TPI': 'TPI_Global',
-        'HISTÓRICO_TPI': 'TPI_Global',
-        'HISTORICOTPI': 'TPI_Global'
+        'TIEMPO TOTAL': ('T_Mins_Real', 'tiempo'),
+        'NATACION': ('N_Mins_Real', 'tiempo'),
+        'NATACIÓN': ('N_Mins_Real', 'tiempo'),
+        'BICICLETA': ('B_Mins_Real', 'tiempo'),
+        'CICLISMO': ('B_Mins_Real', 'tiempo'),
+        'TROTE': ('R_Mins_Real', 'tiempo'),
+        'RUNNING': ('R_Mins_Real', 'tiempo'),
+        'CV': ('TPI_Global', 'porcentaje'),
+        'HISTORICO_TPI': ('TPI_Global', 'porcentaje'),
+        'HISTÓRICO_TPI': ('TPI_Global', 'porcentaje'),
+        'HISTORICOTPI': ('TPI_Global', 'porcentaje'),
+        'DISTANCIA_NATACION': ('N_Km_Real', 'numero'),
+        'DISTANCIA_CICLISMO': ('B_Km_Real', 'numero'),
+        'DISTANCIA_TROTE': ('R_Km_Real', 'numero'),
+        'SALIDA_MAS_LARGA_CICLISMO': ('B_Salida_Mas_Larga_Km', 'numero'),
+        'SALIDA_MAS_LARGA_TROTE': ('R_Salida_Mas_Larga_Km', 'numero'),
+        'VELOCIDAD_PROM_CICLISMO': ('B_Vel_Prom_Kmh', 'numero'),
+        'VELOCIDAD_PROM_TROTE': ('R_Vel_Prom_Kmh', 'numero'),
+        'VELOCIDAD_MAX_CICLISMO': ('B_Vel_Max_Kmh', 'numero'),
+        'VELOCIDAD_MAX_TROTE': ('R_Vel_Max_Kmh', 'numero'),
+        'DESNIVEL_CICLISMO': ('B_Desnivel_M', 'numero'),
+        'DESNIVEL_TROTE': ('R_Desnivel_M', 'numero'),
     }
 
     # Normalizamos los nombres de las pestañas reales del archivo subido
@@ -853,7 +1197,15 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
 
         # Verificamos si la pestaña actual es una disciplina a actualizar
         if nombre_normalizado in mapeo_hojas_a_datos:
-            columna_datos_a_extraer = mapeo_hojas_a_datos[nombre_normalizado]
+            columna_datos_a_extraer, tipo_dato = mapeo_hojas_a_datos[nombre_normalizado]
+
+            if columna_datos_a_extraer not in df_semana_actual.columns:
+                # La semana actual no trae este dato (ej: hoja de una métrica nueva
+                # pero esta semana se procesó en modo Excel manual). Se deja la
+                # hoja tal cual estaba, sin agregar una columna vacía.
+                dict_dfs_actualizados[nombre_hoja_original] = dict_dfs_originales[nombre_hoja_original]
+                continue
+
             df_hoja_historia = dict_dfs_originales[nombre_hoja_original].copy()
 
             # --- IDENTIFICACIÓN DEL DEPORTISTA ---
@@ -872,20 +1224,23 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
             columnas_semanas_viejas = [c for c in df_hoja_historia.columns if str(c).startswith('Sem')]
 
             for col_vieja in columnas_semanas_viejas:
-                if columna_datos_a_extraer != 'TPI_Global':
+                if tipo_dato == 'tiempo':
                     df_hoja_historia[col_vieja] = df_hoja_historia[col_vieja].apply(to_mins)
                 else:
-                    # En las hojas de TPI/CV forzamos a numérico y aplicamos el límite de 2 decimales
+                    # TPI/CV y métricas nuevas (km, km/h, desnivel): numérico con 2 decimales
                     df_hoja_historia[col_vieja] = pd.to_numeric(df_hoja_historia[col_vieja], errors='coerce').fillna(0.0).round(2)
 
             # --- PREPARACIÓN DE LA NOVEDAD (DATOS DE LA SEMANA) ---
             df_novedad = df_semana_actual[['MatchKey', columna_datos_a_extraer]].copy()
 
-            if columna_datos_a_extraer != 'TPI_Global':
+            if tipo_dato == 'tiempo':
                 df_novedad[etiqueta_semana] = df_novedad[columna_datos_a_extraer]
-            else:
-                # La novedad de TPI/CV también se redondea a 2 decimales
+            elif tipo_dato == 'porcentaje':
+                # La novedad de TPI/CV se guarda como fracción, redondeada a 2 decimales
                 df_novedad[etiqueta_semana] = (df_novedad[columna_datos_a_extraer] / 100.0).round(2)
+            else:
+                # Métricas nuevas: número tal cual (km, km/h, metros), redondeado a 2 decimales
+                df_novedad[etiqueta_semana] = pd.to_numeric(df_novedad[columna_datos_a_extraer], errors='coerce').fillna(0.0).round(2)
 
             # Eliminamos duplicados
             df_novedad = df_novedad.drop_duplicates(subset=['MatchKey'], keep='first')
@@ -915,23 +1270,23 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
             # --- RECALCULO DE MÉTRICAS (TIEMPO ACUMULADO) ---
             columnas_todas_semanas = [c for c in df_actualizado.columns if str(c).startswith('Sem')]
 
-            if columna_datos_a_extraer != 'TPI_Global':
+            if tipo_dato == 'tiempo':
                 if 'Tiempo Acumulado' in df_actualizado.columns:
                     df_actualizado['Tiempo Acumulado'] = df_actualizado[columnas_todas_semanas].sum(axis=1)
 
                 if 'Promedio' in df_actualizado.columns:
                     df_actualizado['Promedio'] = df_actualizado[columnas_todas_semanas].mean(axis=1)
             else:
-                # Para el TPI/CV también calculamos el promedio histórico redondeado a 2 decimales
+                # TPI/CV y métricas nuevas: promedio histórico redondeado a 2 decimales
                 if 'Promedio' in df_actualizado.columns:
                     df_actualizado['Promedio'] = df_actualizado[columnas_todas_semanas].mean(axis=1).round(2)
 
             # --- CONVERSIÓN VISUAL FINAL (DE MINUTOS A FORMATO HH:MM) ---
-            if columna_datos_a_extraer != 'TPI_Global':
+            if tipo_dato == 'tiempo':
                 columnas_a_formatear = columnas_todas_semanas.copy()
                 if 'Tiempo Acumulado' in df_actualizado.columns: columnas_a_formatear.append('Tiempo Acumulado')
                 if 'Promedio' in df_actualizado.columns: columnas_a_formatear.append('Promedio')
-                
+
                 for col_fmt in columnas_a_formatear:
                     df_actualizado[col_fmt] = df_actualizado[col_fmt].apply(to_hhmm_display)
 
@@ -971,6 +1326,11 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
         'T_Mins_Real': 'Tiempo Total'
     })
 
+    # --- NUEVA EXPANSIÓN (Fase 3a): ACTUALIZACIÓN DE LA HOJA DE RÉCORDS ---
+    df_records_club = actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana)
+    if not df_records_club.empty:
+        dict_dfs_actualizados['Records_Club'] = df_records_club
+
     # --- ORDENAMIENTO ESTRICTO DE PESTAÑAS FINALES (JERARQUÍA Y DESCENDENTE) ---
     dict_final_ordenado = {}
     
@@ -981,13 +1341,19 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_seman
     # Jerarquía exacta solicitada
     orden_jerarquia = [
         'NUMEROS DE SEMANA', 'NUMERO DE SEMANA', 'SEMANAS', 'CALENDARIO',
-        'TIEMPO TOTAL', 
-        'NATACION', 'NATACIÓN', 
-        'BICICLETA', 'CICLISMO', 
-        'TROTE', 'RUNNING', 
-        'CV', 
+        'TIEMPO TOTAL',
+        'NATACION', 'NATACIÓN',
+        'BICICLETA', 'CICLISMO',
+        'TROTE', 'RUNNING',
+        'CV',
         'HISTORICO_TPI', 'HISTÓRICO_TPI', 'HISTORICOTPI',
-        'KPI_ADHERENCIA_TPI'
+        'KPI_ADHERENCIA_TPI',
+        'DISTANCIA_NATACION', 'DISTANCIA_CICLISMO', 'DISTANCIA_TROTE',
+        'SALIDA_MAS_LARGA_CICLISMO', 'SALIDA_MAS_LARGA_TROTE',
+        'VELOCIDAD_PROM_CICLISMO', 'VELOCIDAD_PROM_TROTE',
+        'VELOCIDAD_MAX_CICLISMO', 'VELOCIDAD_MAX_TROTE',
+        'DESNIVEL_CICLISMO', 'DESNIVEL_TROTE',
+        'RECORDS_CLUB',
     ]
     
     claves_base_ordenadas = []
@@ -1133,7 +1499,12 @@ def generar_grafico_distribucion(mins_natacion, mins_ciclismo, mins_trote):
     return buf
 
 def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado, etiqueta_semana):
-    
+
+    # Reinicia la memoria de frases por atleta al comenzar un reporte nuevo,
+    # para que la protección contra repetición no arrastre estado de una
+    # ejecución anterior (ej. una corrida de pruebas previa).
+    reiniciar_historial_frases()
+
     # =========================================================================
     # FASE 2: PRE-CÁLCULOS MATEMÁTICOS PARA ANÁLISIS COMPARATIVO
     # =========================================================================
@@ -1143,6 +1514,96 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         'Ciclismo': df_semanal_procesado['B_Mins_Real'].mean(),
         'Trote': df_semanal_procesado['R_Mins_Real'].mean()
     }
+
+    # NUEVO (Fase 3c): promedios de equipo para las métricas nuevas — solo se
+    # calculan si esta semana trae esos datos (modo automático).
+    for clave_equipo, columna_equipo in [
+        ('VelPromCiclismo', 'B_Vel_Prom_Kmh'), ('DesnivelCiclismo', 'B_Desnivel_M'),
+        ('VelPromTrote', 'R_Vel_Prom_Kmh'), ('DesnivelTrote', 'R_Desnivel_M'),
+    ]:
+        if columna_equipo in df_semanal_procesado.columns:
+            promedio_equipo[clave_equipo] = df_semanal_procesado[columna_equipo].mean()
+
+    def obtener_media_historica_numerica(deportista_matchkey, hoja_maestro):
+        """Igual que obtener_media_historica, pero para métricas numéricas
+        nuevas (km, km/h, m) que NO deben pasar por to_mins()."""
+        df_hoja = None
+        hoja_limpia = clean_string(hoja_maestro)
+        for key_real in dict_maestro_actualizado.keys():
+            if clean_string(key_real) == hoja_limpia:
+                df_hoja = dict_maestro_actualizado[key_real]
+                break
+        if df_hoja is None or df_hoja.empty or 'Promedio' not in df_hoja.columns:
+            return 0.0
+        col_identidad_maestro = 'Nombre' if 'Nombre' in df_hoja.columns else \
+                               ('Deportista' if 'Deportista' in df_hoja.columns else df_hoja.columns[0])
+        mask_atleta = df_hoja[col_identidad_maestro].apply(clean_string) == deportista_matchkey
+        fila_atleta = df_hoja[mask_atleta]
+        if not fila_atleta.empty:
+            valor = pd.to_numeric(fila_atleta['Promedio'].values[0], errors='coerce')
+            return float(valor) if pd.notna(valor) else 0.0
+        return 0.0
+
+    def redactar_comparacion_numerica(valor_real, valor_equipo, valor_historico, formatear_fn):
+        diff_equipo = valor_real - valor_equipo
+        txt_equipo = "MÁS" if diff_equipo >= 0 else "MENOS"
+        diff_hist = valor_real - valor_historico
+        txt_hist = "MÁS" if diff_hist >= 0 else "MENOS"
+        return (f"Rendiste {formatear_fn(abs(diff_equipo))} {txt_equipo} que el promedio del equipo. "
+                f"Vs Tu Media Histórica: {formatear_fn(abs(diff_hist))} {txt_hist}.")
+
+    def calcular_racha_completo(matchkey):
+        """Cuenta cuántas semanas consecutivas (incluida esta) el atleta fue
+        Triatleta Completo, revisando el historial de las 3 hojas de tiempo."""
+        def obtener_serie_semanas(hoja_nombre):
+            df_hoja = None
+            hoja_limpia = clean_string(hoja_nombre)
+            sinonimos_bici = ['BICICLETA', 'CICLISMO']
+            sinonimos_trote = ['TROTE', 'RUNNING']
+            for key_real in dict_maestro_actualizado.keys():
+                key_limpia = clean_string(key_real)
+                if key_limpia == hoja_limpia:
+                    df_hoja = dict_maestro_actualizado[key_real]
+                    break
+                elif hoja_limpia in sinonimos_bici and key_limpia in sinonimos_bici:
+                    df_hoja = dict_maestro_actualizado[key_real]
+                    break
+                elif hoja_limpia in sinonimos_trote and key_limpia in sinonimos_trote:
+                    df_hoja = dict_maestro_actualizado[key_real]
+                    break
+            if df_hoja is None or df_hoja.empty:
+                return {}
+            col_identidad = 'Nombre' if 'Nombre' in df_hoja.columns else \
+                           ('Deportista' if 'Deportista' in df_hoja.columns else df_hoja.columns[0])
+            mask = df_hoja[col_identidad].apply(clean_string) == matchkey
+            fila = df_hoja[mask]
+            if fila.empty:
+                return {}
+            fila = fila.iloc[0]
+            columnas_semana = [c for c in df_hoja.columns if str(c).strip().upper().startswith('SEM ')]
+            return {c: to_mins(fila[c]) for c in columnas_semana}
+
+        semanas_nat = obtener_serie_semanas('NATACION')
+        semanas_bici = obtener_serie_semanas('BICICLETA')
+        semanas_trote = obtener_serie_semanas('TROTE')
+
+        columnas_comunes = set(semanas_nat) & set(semanas_bici) & set(semanas_trote)
+        if not columnas_comunes:
+            return 0
+
+        def numero_semana(col):
+            coincidencia = re.search(r'(\d+)', str(col))
+            return int(coincidencia.group(1)) if coincidencia else -1
+
+        columnas_ordenadas = sorted(columnas_comunes, key=numero_semana, reverse=True)
+
+        racha = 0
+        for col in columnas_ordenadas:
+            if semanas_nat.get(col, 0) > 0 and semanas_bici.get(col, 0) > 0 and semanas_trote.get(col, 0) > 0:
+                racha += 1
+            else:
+                break
+        return racha
 
     def obtener_media_historica(deportista_matchkey, hoja_maestro):
         # 1. Búsqueda dinámica de la hoja para superar diferencias de mayúsculas/tildes y sinónimos
@@ -1214,12 +1675,109 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         Devuelve None si no hay historial previo (primer registro real).
         """
         promedio_mins = obtener_media_historica(matchkey, hoja_maestro)
-        
+
         # Si el promedio histórico es 0, consideramos que es primer registro
         if promedio_mins == 0:
             return None
-            
+
         return fila[col_real] - promedio_mins
+
+    # -------------------------------------------------------------------------
+    # NUEVO (Fase 3b): RÉCORDS DEL CLUB Y SECCIONES DE MÉTRICAS NUEVAS
+    # -------------------------------------------------------------------------
+    def obtener_record_info(nombre_metrica):
+        """Busca el récord histórico de una métrica en la hoja Records_Club del Maestro."""
+        hoja_records = None
+        for key_real in dict_maestro_actualizado.keys():
+            if clean_string(key_real) == clean_string('Records_Club'):
+                hoja_records = dict_maestro_actualizado[key_real]
+                break
+        if hoja_records is None or hoja_records.empty:
+            return None
+
+        fila = hoja_records[hoja_records['Métrica'] == nombre_metrica]
+        if fila.empty:
+            return None
+        fila = fila.iloc[0]
+
+        return {
+            'valor_mostrado': fila['Récord'],
+            'deportista': fila['Deportista'],
+            'fecha': fila.get('Fecha'),
+            # Comparación exacta contra la semana que se está reportando ahora
+            # (no contra el mes calendario): evita que un récord logrado en
+            # una semana anterior del mismo mes reaparezca como "nuevo".
+            'es_nuevo': fila.get('Semana_Record') == etiqueta_semana,
+        }
+
+    def agregar_nota_record(nombre_metrica):
+        info = obtener_record_info(nombre_metrica)
+        if info is None:
+            return
+        p_record = doc_grupal.add_paragraph()
+        if info['es_nuevo']:
+            run_record = p_record.add_run(
+                f"🏆 ¡NUEVO RÉCORD DEL CLUB! {info['deportista']} — {info['valor_mostrado']} ({info['fecha']})"
+            )
+            run_record.bold = True
+            run_record.font.color.rgb = RGBColor(192, 0, 0)
+        else:
+            run_record = p_record.add_run(
+                f"🏆 Récord histórico del club: {info['deportista']} — {info['valor_mostrado']} (logrado el {info['fecha']})"
+            )
+            run_record.bold = True
+            run_record.italic = True
+            run_record.font.color.rgb = RGBColor(184, 134, 11)
+        doc_grupal.add_paragraph("")
+
+    def fmt_km(valor):
+        return f"{valor:.1f} km".replace('.', ',')
+
+    def fmt_kmh(valor):
+        return f"{valor:.1f} km/h".replace('.', ',')
+
+    def fmt_m(valor):
+        return f"{round(valor)} m"
+
+    def agregar_seccion_metrica_nueva(titulo, columna_valor, formatear_valor_fn, unidad_header, clave_frase, nombre_metrica_record):
+        """
+        Agrega una sección TOP 10 completa (tabla + comentarios + récord) para
+        una métrica nueva (distancia, velocidad, desnivel). Si esta semana no
+        trae el dato (modo Excel manual), no agrega nada.
+        """
+        if columna_valor not in df_semanal_procesado.columns:
+            return
+
+        doc_grupal.add_heading(titulo, level=2)
+
+        tabla_metrica = doc_grupal.add_table(rows=1, cols=3)
+        tabla_metrica.style = 'Light Grid Accent 1'
+        ajustar_anchos_y_centrar_tabla(tabla_metrica, [Inches(0.5), Inches(3.5), Inches(1.5)])
+
+        c_m = tabla_metrica.rows[0].cells
+        c_m[0].text = 'Pos.'
+        c_m[1].text = 'Deportista'
+        c_m[2].text = unidad_header
+
+        df_top_metrica = df_semanal_procesado[df_semanal_procesado[columna_valor] > 0].sort_values(by=columna_valor, ascending=False).head(10)
+
+        for pos, (_, fila) in enumerate(df_top_metrica.iterrows(), 1):
+            rc = tabla_metrica.add_row().cells
+            rc[0].text = str(pos)
+            rc[1].text = str(fila['Deportista'])
+            rc[2].text = formatear_valor_fn(fila[columna_valor])
+
+        doc_grupal.add_paragraph("")
+
+        for pos, (_, fila) in enumerate(df_top_metrica.head(3).iterrows(), 1):
+            valor_txt = formatear_valor_fn(fila[columna_valor])
+            atleta_fila = str(fila['Deportista'])
+            frase = obtener_frase_base(clave_frase, FRASES.get(clave_frase, []), atleta=atleta_fila)
+            frase = frase.replace('{atleta}', atleta_fila).replace('{valor}', valor_txt)
+            doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {frase}")
+
+        doc_grupal.add_paragraph("")
+        agregar_nota_record(nombre_metrica_record)
 
     # =========================================================================
     # 6.1: GENERACIÓN DEL EXCEL MAESTRO ACTUALIZADO
@@ -1310,8 +1868,8 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     
     doc_grupal.add_page_break() 
 
-    # --- PÁGINA 2: TOP 5 COMPLETOS ---
-    doc_grupal.add_heading("3. TOP 5 TRIATLETAS COMPLETOS", level=1)
+    # --- PÁGINA 2: TRIATLETAS COMPLETOS (todos los que cumplen, sin tope fijo) ---
+    doc_grupal.add_heading("3. TRIATLETAS COMPLETOS", level=1)
     doc_grupal.add_paragraph("(Entrenamiento registrado en las 3 disciplinas)")
     
     tabla_completos = doc_grupal.add_table(rows=1, cols=6)
@@ -1329,7 +1887,9 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     cc[5].text = 'Trote'
     
     df_completos = df_semanal_procesado[df_semanal_procesado['Es_Completo'] == True]
-    df_top_completos = df_completos.sort_values(by='T_Mins_Real', ascending=False).head(5)
+    # Sin tope fijo: se listan todos los que efectivamente entrenaron las 3
+    # disciplinas esta semana, sean menos o más de 10.
+    df_top_completos = df_completos.sort_values(by='T_Mins_Real', ascending=False)
     
     for pos, (_, fila) in enumerate(df_top_completos.iterrows(), 1):
         rc = tabla_completos.add_row().cells
@@ -1353,10 +1913,10 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         
     doc_grupal.add_page_break() 
 
-    # --- PÁGINA 3: TOP 15 ADHERENCIA AL PLAN ---
-    doc_grupal.add_heading("📈 4. TOP 15 ADHERENCIA AL PLAN (TPI GLOBAL)", level=1)
-    doc_grupal.add_paragraph("") 
-    
+    # --- PÁGINA 3: TOP 10 ADHERENCIA AL PLAN ---
+    doc_grupal.add_heading("📈 4. TOP 10 ADHERENCIA AL PLAN (TPI GLOBAL)", level=1)
+    doc_grupal.add_paragraph("")
+
     # Filtro estricto para Adherencia
     def es_elegible_para_podio_tpi(row):
         if row.get('Natacion_Plan_Hrs', 0) > 0 and row.get('N_Mins_Real', 0) == 0: return False
@@ -1364,27 +1924,27 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         if row.get('Trote_Plan_Hrs', 0) > 0 and row.get('R_Mins_Real', 0) == 0: return False
         if row.get('T_Mins_Real', 0) == 0: return False
         return True
-        
+
     df_elegibles_tpi = df_semanal_procesado[df_semanal_procesado.apply(es_elegible_para_podio_tpi, axis=1)]
-    df_ranking_tpi = df_elegibles_tpi.sort_values(by='TPI_Global', ascending=False).head(15)
-    
+    df_ranking_tpi = df_elegibles_tpi.sort_values(by='TPI_Global', ascending=False).head(10)
+
     tabla_tpi = doc_grupal.add_table(rows=1, cols=3)
     tabla_tpi.style = 'Light Grid Accent 1'
     ajustar_anchos_y_centrar_tabla(tabla_tpi, [Inches(0.5), Inches(3.5), Inches(1.5)])
-    
+
     c_tpi = tabla_tpi.rows[0].cells
     c_tpi[0].text = 'Pos.'
     c_tpi[1].text = 'Deportista'
     c_tpi[2].text = 'TPI Global %'
-    
+
     for pos, (_, fila) in enumerate(df_ranking_tpi.iterrows(), 1):
         rc = tabla_tpi.add_row().cells
         rc[0].text = str(pos)
         rc[1].text = str(fila['Deportista'])
         rc[2].text = f"{fila['TPI_Global']:.1f}%"
-        
-    doc_grupal.add_paragraph("") 
-        
+
+    doc_grupal.add_paragraph("")
+
     doc_grupal.add_heading("Comentarios del Podio (Adherencia):", level=2)
     medallas = {1: "🥇", 2: "🥈", 3: "🥉"}
     # PUNTO 4: diff_hist del tiempo total, destino grupal
@@ -1394,50 +1954,105 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         comentario = generar_comentario(fila, 'TPI', pos,
                                         diff_hist_mins=diff, destino='grupal')
         doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {comentario}")
-        
-    doc_grupal.add_page_break() 
 
-    # --- PÁGINAS 4 a 7: TOP 15 POR TIEMPO Y DISCIPLINAS ---
-    # PUNTO 2: bloques_tops ahora incluye hoja_hist como 4ª columna
-    bloques_tops = [
-        ("⏱️ 5. TOP 15 TIEMPO TOTAL", 'T_Mins_Real', 'General',   'TIEMPO TOTAL'),
-        ("🏊‍♂️ 6. TOP 15 NATACIÓN",   'N_Mins_Real', 'Natación',  'NATACION'),
-        ("🚴‍♂️ 7. TOP 15 CICLISMO",   'B_Mins_Real', 'Bicicleta', 'BICICLETA'),
-        ("🏃‍♂️ 8. TOP 15 TROTE",      'R_Mins_Real', 'Trote',     'TROTE')
-    ]
-    
-    for titulo, columna, categoria_frase, hoja_hist in bloques_tops:
-        doc_grupal.add_heading(titulo, level=1)
-        doc_grupal.add_paragraph("") 
-        
+    doc_grupal.add_paragraph("")
+    agregar_nota_record('TPI Global')
+    doc_grupal.add_page_break()
+
+    # --- PÁGINA 4: TOP 10 TIEMPO TOTAL (independiente, no pertenece a una disciplina) ---
+    doc_grupal.add_heading("⏱️ 5. TOP 10 TIEMPO TOTAL", level=1)
+    doc_grupal.add_paragraph("")
+
+    tabla_tiempo_total = doc_grupal.add_table(rows=1, cols=3)
+    tabla_tiempo_total.style = 'Light Grid Accent 1'
+    ajustar_anchos_y_centrar_tabla(tabla_tiempo_total, [Inches(0.5), Inches(3.5), Inches(1.5)])
+    ct = tabla_tiempo_total.rows[0].cells
+    ct[0].text = 'Pos.'
+    ct[1].text = 'Deportista'
+    ct[2].text = 'Tiempo'
+
+    df_tiempo_total = df_semanal_procesado[df_semanal_procesado['T_Mins_Real'] > 0].sort_values(by='T_Mins_Real', ascending=False).head(10)
+    for pos, (_, fila) in enumerate(df_tiempo_total.iterrows(), 1):
+        rc = tabla_tiempo_total.add_row().cells
+        rc[0].text = str(pos)
+        rc[1].text = str(fila['Deportista'])
+        rc[2].text = to_hhmm_display(fila['T_Mins_Real'])
+
+    doc_grupal.add_paragraph("")
+    doc_grupal.add_heading("Comentarios del Podio (General):", level=2)
+    for pos, (_, fila) in enumerate(df_tiempo_total.head(3).iterrows(), 1):
+        mk = fila['MatchKey']
+        diff = calcular_diff_hist(fila, mk, 'TIEMPO TOTAL', 'T_Mins_Real')
+        comentario = generar_comentario(fila, 'General', pos,
+                                        diff_hist_mins=diff, destino='grupal')
+        doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {comentario}")
+
+    doc_grupal.add_paragraph("")
+    agregar_nota_record('Tiempo Total')
+    doc_grupal.add_page_break()
+
+    # --- PÁGINAS 5 a 7: MÉTRICAS AGRUPADAS POR DISCIPLINA ---
+    # Cada grupo: Tiempo Acumulado (motor narrativo de siempre) + métricas
+    # nuevas (distancia, salida más larga, velocidad, desnivel donde aplica).
+    def agregar_bloque_tiempo_disciplina(titulo, columna, categoria_frase, hoja_hist, nombre_metrica_record):
+        doc_grupal.add_heading(titulo, level=2)
+        doc_grupal.add_paragraph("")
+
         tabla_disc = doc_grupal.add_table(rows=1, cols=3)
         tabla_disc.style = 'Light Grid Accent 1'
         ajustar_anchos_y_centrar_tabla(tabla_disc, [Inches(0.5), Inches(3.5), Inches(1.5)])
-        
+
         cd = tabla_disc.rows[0].cells
         cd[0].text = 'Pos.'
         cd[1].text = 'Deportista'
         cd[2].text = 'Tiempo'
-        
-        df_disc = df_semanal_procesado[df_semanal_procesado[columna] > 0].sort_values(by=columna, ascending=False).head(15)
+
+        df_disc = df_semanal_procesado[df_semanal_procesado[columna] > 0].sort_values(by=columna, ascending=False).head(10)
         for pos, (_, fila) in enumerate(df_disc.iterrows(), 1):
             rc = tabla_disc.add_row().cells
             rc[0].text = str(pos)
             rc[1].text = str(fila['Deportista'])
             rc[2].text = to_hhmm_display(fila[columna])
-            
-        doc_grupal.add_paragraph("") 
-            
-        doc_grupal.add_heading(f"Comentarios del Podio ({categoria_frase}):", level=2)
-        # PUNTO 5: diff_hist calculado para la disciplina específica del ranking
+
+        doc_grupal.add_paragraph("")
+
         for pos, (_, fila) in enumerate(df_disc.head(3).iterrows(), 1):
             mk = fila['MatchKey']
             diff = calcular_diff_hist(fila, mk, hoja_hist, columna)
             comentario = generar_comentario(fila, categoria_frase, pos,
                                             diff_hist_mins=diff, destino='grupal')
             doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {comentario}")
-        
-        doc_grupal.add_page_break()
+
+        doc_grupal.add_paragraph("")
+        agregar_nota_record(nombre_metrica_record)
+
+    # --- 6. MÉTRICAS DE NATACIÓN ---
+    doc_grupal.add_heading("6. 🏊‍♂️ Métricas de Natación", level=1)
+    agregar_bloque_tiempo_disciplina("Top 10 Tiempo Acumulado — Natación", 'N_Mins_Real', 'Natación', 'NATACION', 'Tiempo Natación')
+    agregar_seccion_metrica_nueva("Top 10 Distancia Acumulada — Natación", 'N_Km_Real', fmt_km, 'Distancia', 'distancia_natacion_grupal', 'Distancia Natación')
+    doc_grupal.add_page_break()
+
+    # --- 7. MÉTRICAS DE CICLISMO ---
+    doc_grupal.add_heading("7. 🚴‍♂️ Métricas de Ciclismo", level=1)
+    agregar_bloque_tiempo_disciplina("Top 10 Tiempo Acumulado — Ciclismo", 'B_Mins_Real', 'Bicicleta', 'BICICLETA', 'Tiempo Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Distancia Acumulada — Ciclismo", 'B_Km_Real', fmt_km, 'Distancia', 'distancia_ciclismo_grupal', 'Distancia Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Salida Individual Más Larga — Ciclismo", 'B_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_ciclismo_grupal', 'Salida Más Larga Ciclismo')
+    doc_grupal.add_page_break()
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Promedio — Ciclismo", 'B_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_ciclismo_grupal', 'Velocidad Promedio Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Máxima — Ciclismo", 'B_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_ciclismo_grupal', 'Velocidad Máxima Ciclismo')
+    agregar_seccion_metrica_nueva("Top 10 Desnivel Acumulado — Ciclismo", 'B_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_ciclismo_grupal', 'Desnivel Ciclismo')
+    doc_grupal.add_page_break()
+
+    # --- 8. MÉTRICAS DE TROTE ---
+    doc_grupal.add_heading("8. 🏃‍♂️ Métricas de Trote", level=1)
+    agregar_bloque_tiempo_disciplina("Top 10 Tiempo Acumulado — Trote", 'R_Mins_Real', 'Trote', 'TROTE', 'Tiempo Trote')
+    agregar_seccion_metrica_nueva("Top 10 Distancia Acumulada — Trote", 'R_Km_Real', fmt_km, 'Distancia', 'distancia_trote_grupal', 'Distancia Trote')
+    agregar_seccion_metrica_nueva("Top 10 Salida Individual Más Larga — Trote", 'R_Salida_Mas_Larga_Km', fmt_km, 'Distancia', 'salida_mas_larga_trote_grupal', 'Salida Más Larga Trote')
+    doc_grupal.add_page_break()
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Promedio — Trote", 'R_Vel_Prom_Kmh', fmt_kmh, 'Vel. Prom.', 'velocidad_prom_trote_grupal', 'Velocidad Promedio Trote')
+    agregar_seccion_metrica_nueva("Top 10 Velocidad Máxima — Trote", 'R_Vel_Max_Kmh', fmt_kmh, 'Vel. Máx.', 'velocidad_max_trote_grupal', 'Velocidad Máxima Trote')
+    agregar_seccion_metrica_nueva("Top 10 Desnivel Acumulado — Trote", 'R_Desnivel_M', fmt_m, 'Desnivel', 'desnivel_trote_grupal', 'Desnivel Trote')
+    doc_grupal.add_page_break()
 
     # --- PÁGINA 8: ESTRATEGIA Y CONCLUSIONES ---
     doc_grupal.add_heading("💡 9. Insights Estratégicos", level=1)
@@ -1555,29 +2170,67 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
                     else:
                         run_tpi.font.color.rgb = RGBColor(0, 153, 0)
                         
-                doc_i.add_paragraph("") 
+                doc_i.add_paragraph("")
+
+                # --- NUEVO (Fase 3c): RACHA DE CONSTANCIA ---
+                mk = row_atleta['MatchKey']
+                racha = calcular_racha_completo(mk)
+                if racha > 0:
+                    doc_i.add_heading("🔥 Racha de Constancia", level=2)
+                    p_racha = doc_i.add_paragraph()
+                    plural = "s" if racha != 1 else ""
+                    p_racha.add_run(
+                        f"Llevas {racha} semana{plural} consecutiva{plural} como Triatleta Completo "
+                        f"(entrenando las 3 disciplinas). ¡Sigue así!"
+                    ).bold = True
+                    doc_i.add_paragraph("")
 
                 # --- BLOQUE 2: ANÁLISIS HISTÓRICO COMPARATIVO ---
-                mk = row_atleta['MatchKey']
                 bloques_analisis = [
                     ('TIEMPO TOTAL', 'T_Mins_Real', 'Total', 'TIEMPO TOTAL'),
                     ('NATACIÓN', 'N_Mins_Real', 'Natacion', 'NATACION'),
                     ('CICLISMO', 'B_Mins_Real', 'Ciclismo', 'BICICLETA'),
                     ('TROTE', 'R_Mins_Real', 'Trote', 'TROTE')
                 ]
-                
+
+                # NUEVO (Fase 3c): comparaciones extendidas de velocidad y desnivel,
+                # solo Ciclismo y Trote, y solo si la semana trae esos datos.
+                comparaciones_extendidas_por_bloque = {
+                    'CICLISMO': [
+                        ('B_Vel_Prom_Kmh', 'VelPromCiclismo', 'Velocidad_Prom_Ciclismo', 'Velocidad promedio actual', fmt_kmh),
+                        ('B_Desnivel_M', 'DesnivelCiclismo', 'Desnivel_Ciclismo', 'Desnivel actual', fmt_m),
+                    ],
+                    'TROTE': [
+                        ('R_Vel_Prom_Kmh', 'VelPromTrote', 'Velocidad_Prom_Trote', 'Velocidad promedio actual', fmt_kmh),
+                        ('R_Desnivel_M', 'DesnivelTrote', 'Desnivel_Trote', 'Desnivel actual', fmt_m),
+                    ],
+                }
+
                 for titulo_bloque, col_real, llave_equipo, hoja_historia in bloques_analisis:
                     doc_i.add_heading(titulo_bloque, level=2)
                     p_dato = doc_i.add_paragraph()
-                    
+
                     run_volumen = p_dato.add_run(f"Volumen actual: {to_hhmm_display(row_atleta[col_real])} ")
                     run_volumen.bold = True
-                    
+
                     hist_mins = obtener_media_historica(mk, hoja_historia)
                     texto_comp = redactar_comparacion(row_atleta[col_real], promedio_equipo[llave_equipo], hist_mins)
                     p_dato.add_run(texto_comp)
-                    
-                doc_i.add_paragraph("") 
+
+                    for col_ext, clave_equipo_ext, hoja_ext, etiqueta_ext, fmt_fn in comparaciones_extendidas_por_bloque.get(titulo_bloque, []):
+                        if col_ext not in row_atleta.index or clave_equipo_ext not in promedio_equipo:
+                            continue
+                        if row_atleta[col_ext] <= 0:
+                            continue
+                        hist_valor_ext = obtener_media_historica_numerica(mk, hoja_ext)
+                        texto_comp_ext = redactar_comparacion_numerica(
+                            row_atleta[col_ext], promedio_equipo[clave_equipo_ext], hist_valor_ext, fmt_fn
+                        )
+                        p_ext = doc_i.add_paragraph()
+                        p_ext.add_run(f"{etiqueta_ext}: {fmt_fn(row_atleta[col_ext])} ").bold = True
+                        p_ext.add_run(texto_comp_ext)
+
+                doc_i.add_paragraph("")
 
                 # --- BLOQUE 3: EVALUACIÓN TÉCNICA (MOTOR NARRATIVO NIVEL 2) ---
                 doc_i.add_heading("Evaluación Técnica", level=2)
@@ -1608,7 +2261,40 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
                             destino='individual'
                         )
                         doc_i.add_paragraph(comentario_disc)
-                
+
+                # --- NUEVO (Fase 3c): DATOS PERSONALES (sin comparar ni rankear) ---
+                def agregar_bloque_dato_personal(titulo, valor_promedio, valor_maximo, sufijo):
+                    if pd.isna(valor_promedio) and pd.isna(valor_maximo):
+                        return
+                    doc_i.add_paragraph("")
+                    doc_i.add_heading(titulo, level=2)
+                    tabla_personal = doc_i.add_table(rows=1, cols=3)
+                    tabla_personal.style = 'Table Grid'
+                    ajustar_anchos_y_centrar_tabla(tabla_personal, [Inches(2.0), Inches(1.75), Inches(1.75)])
+                    cp = tabla_personal.rows[0].cells
+                    cp[0].text = 'Semana'
+                    cp[1].text = 'Promedio'
+                    cp[2].text = 'Máxima'
+                    rp = tabla_personal.add_row().cells
+                    rp[0].text = etiqueta_semana
+                    rp[1].text = f"{int(valor_promedio)}{sufijo}" if pd.notna(valor_promedio) else "Sin datos"
+                    rp[2].text = f"{int(valor_maximo)}{sufijo}" if pd.notna(valor_maximo) else "Sin datos"
+                    p_nota = doc_i.add_paragraph()
+                    run_nota = p_nota.add_run("Este dato es solo tuyo — no se compara ni se rankea contra el resto del club.")
+                    run_nota.italic = True
+
+                if 'Pulso_Promedio' in row_atleta.index:
+                    agregar_bloque_dato_personal(
+                        "Frecuencia Cardíaca",
+                        row_atleta.get('Pulso_Promedio'), row_atleta.get('Pulso_Maximo'), " ppm"
+                    )
+
+                if 'Potencia_Promedio' in row_atleta.index:
+                    agregar_bloque_dato_personal(
+                        "Potencia Promedio — Ciclismo",
+                        row_atleta.get('Potencia_Promedio'), row_atleta.get('Potencia_Maxima'), " W"
+                    )
+
                 doc_i.add_paragraph("\n──────────────────────────────────────────────────")
                 doc_i.add_paragraph("Generado por Plataforma Metri KM - TYM")
                 
@@ -1673,8 +2359,9 @@ with st.sidebar:
         
     st.header("⚙️ 1. Entradas de Sistema")
     st.markdown("Carga los archivos obligatorios para iniciar el procesamiento.")
-    
-    archivo_maestro = st.file_uploader("A. Maestro Histórico (Excel)", type=["xlsx", "xls"])
+
+    st.markdown("**A. Maestro Histórico**")
+    st.caption("Se lee y se guarda automáticamente en Google Drive — ya no hace falta subirlo a mano.")
 
     st.markdown("**B. Datos de Entrenamiento (Strava)**")
     fuente_datos_strava = st.radio(
@@ -1712,10 +2399,6 @@ with st.sidebar:
         'T_S': st.number_input("Trote - Sesiones", min_value=1, value=3, step=1)
     }
     
-    st.divider()
-    
-    st.header("🏷️ 3. Etiqueta Temporal")
-    etiqueta_semana_input = st.text_input("Etiqueta a generar en el Maestro", "Sem 08")
 
 # -----------------------------------------------------------------------------
 # 7.2: INICIALIZACIÓN DEL ESTADO DE SESIÓN (SESSION STATE)
@@ -1724,6 +2407,8 @@ with st.sidebar:
 # de la pantalla al hacer clic en uno de ellos.
 if 'diccionario_entregables' not in st.session_state:
     st.session_state['diccionario_entregables'] = None
+if 'etiqueta_semana_actual' not in st.session_state:
+    st.session_state['etiqueta_semana_actual'] = None
 
 # -----------------------------------------------------------------------------
 # 7.3: EJECUCIÓN PRINCIPAL (BOTÓN DE PROCESAMIENTO)
@@ -1734,7 +2419,7 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
     # En modo automático, los datos se traen directo de la API, no hace falta el Excel.
     datos_strava_listos = archivo_strava is not None if fuente_datos_strava == "📁 Excel manual (legado)" else True
 
-    if archivo_maestro is not None and datos_strava_listos:
+    if datos_strava_listos:
 
         with st.spinner("Purificando datos, calculando Adherencia TYM y generando gráficas..."):
             try:
@@ -1781,29 +2466,38 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
                         st.dataframe(df_calculado_kpi[columnas_nuevas].head(10))
 
                 # --- FASE 4: PERSISTENCIA DEL MAESTRO (Sección 5) ---
-                diccionario_maestro_original = pd.read_excel(archivo_maestro, sheet_name=None)
+                import drive_storage
+                with st.spinner("Descargando el Maestro Histórico desde Google Drive..."):
+                    buffer_maestro_drive = drive_storage.descargar_maestro_desde_drive()
+                diccionario_maestro_original = pd.read_excel(buffer_maestro_drive, sheet_name=None)
+
+                etiqueta_semana_input = calcular_siguiente_etiqueta_semana(diccionario_maestro_original)
+                st.session_state['etiqueta_semana_actual'] = etiqueta_semana_input
+                st.info(f"🏷️ Etiqueta calculada automáticamente: **{etiqueta_semana_input}**")
+
                 diccionario_maestro_actualizado = actualizar_maestro_tym(
-                    diccionario_maestro_original, 
-                    df_calculado_kpi, 
+                    diccionario_maestro_original,
+                    df_calculado_kpi,
                     etiqueta_semana_input
                 )
-                
+
                 # --- FASE 5: GENERACIÓN DE ENTREGABLES SEPARADOS (Sección 6) ---
                 st.session_state['diccionario_entregables'] = generar_entregables_separados(
-                    df_calculado_kpi, 
-                    diccionario_maestro_actualizado, 
+                    df_calculado_kpi,
+                    diccionario_maestro_actualizado,
                     etiqueta_semana_input
                 )
-                
-                st.success("✅ ¡Procesamiento completado con éxito! Gráficos generados. Revisa la consola y descarga tus archivos.")
-                
+
+                # --- FASE 6: GUARDADO DEL MAESTRO ACTUALIZADO EN GOOGLE DRIVE ---
+                with st.spinner("Guardando el Maestro actualizado en Google Drive..."):
+                    drive_storage.subir_maestro_a_drive(st.session_state['diccionario_entregables']['excel_maestro'])
+
+                st.success("✅ ¡Procesamiento completado con éxito! El Maestro quedó guardado en Drive. Revisa la consola y descarga tus archivos.")
+
             except Exception as error_critico:
                 st.error(f"❌ Error crítico durante el procesamiento: {str(error_critico)}")
     else:
-        if archivo_maestro is None:
-            st.warning("⚠️ Debes cargar el Maestro Histórico en el panel lateral para iniciar.")
-        else:
-            st.warning("⚠️ Debes cargar el Excel semanal de Strava en el panel lateral para iniciar.")
+        st.warning("⚠️ Debes cargar el Excel semanal de Strava en el panel lateral para iniciar.")
 
 # -----------------------------------------------------------------------------
 # 7.4: DESPLIEGUE DE LOS TRES BOTONES DE DESCARGA INDEPENDIENTES
@@ -1818,7 +2512,7 @@ if st.session_state['diccionario_entregables'] is not None:
         st.download_button(
             label="📊 1. Descargar Maestro Actualizado (.xlsx)",
             data=st.session_state['diccionario_entregables']['excel_maestro'],
-            file_name=f"01_Estadisticas_TYM_{etiqueta_semana_input}.xlsx",
+            file_name=f"01_Estadisticas_TYM_{st.session_state['etiqueta_semana_actual']}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True
         )
@@ -1827,7 +2521,7 @@ if st.session_state['diccionario_entregables'] is not None:
         st.download_button(
             label="📄 2. Descargar Reporte Grupal (.docx)",
             data=st.session_state['diccionario_entregables']['word_grupal'],
-            file_name=f"02_Reporte_General_{etiqueta_semana_input}.docx",
+            file_name=f"02_Reporte_General_{st.session_state['etiqueta_semana_actual']}.docx",
             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             use_container_width=True
         )
@@ -1836,7 +2530,7 @@ if st.session_state['diccionario_entregables'] is not None:
         st.download_button(
             label="🗂️ 3. Descargar Fichas Individuales (.zip)",
             data=st.session_state['diccionario_entregables']['zip_fichas'],
-            file_name=f"03_Fichas_Individuales_{etiqueta_semana_input}.zip",
+            file_name=f"03_Fichas_Individuales_{st.session_state['etiqueta_semana_actual']}.zip",
             mime="application/zip",
             use_container_width=True
         )
