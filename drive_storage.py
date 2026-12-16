@@ -63,13 +63,31 @@ def get_drive_service():
         return None
 
 
+def obtener_revision_actual():
+    """
+    Devuelve el identificador de la versión vigente del Maestro en Drive.
+    Se usa para detectar si alguien más guardó el Maestro entre que se
+    descargó y que se va a guardar.
+    """
+    servicio = get_drive_service()
+    if servicio is None:
+        raise RuntimeError("No se pudo conectar a Google Drive.")
+    file_id = st.secrets["drive_maestro_file_id"]
+    datos = _con_reintentos(lambda: servicio.files().get(fileId=file_id, fields="headRevisionId").execute())
+    return datos.get("headRevisionId")
+
+
 def descargar_maestro_desde_drive():
-    """Descarga el Excel Maestro desde Drive y devuelve un BytesIO listo para pd.read_excel()."""
+    """
+    Descarga el Excel Maestro desde Drive.
+    Devuelve (BytesIO listo para pd.read_excel(), id de la versión descargada).
+    """
     servicio = get_drive_service()
     if servicio is None:
         raise RuntimeError("No se pudo conectar a Google Drive.")
 
     file_id = st.secrets["drive_maestro_file_id"]
+    revision = obtener_revision_actual()
 
     def _intento_descarga():
         solicitud = servicio.files().get_media(fileId=file_id)
@@ -81,23 +99,53 @@ def descargar_maestro_desde_drive():
         buffer.seek(0)
         return buffer
 
-    return _con_reintentos(_intento_descarga)
+    return _con_reintentos(_intento_descarga), revision
 
 
-def subir_maestro_a_drive(buffer_excel):
-    """Sube (sobrescribe) el Excel Maestro actualizado al mismo archivo en Drive."""
+class MaestroModificadoError(RuntimeError):
+    """El Maestro en Drive cambió desde que se descargó: no se sobrescribe."""
+
+
+def subir_maestro_a_drive(buffer_excel, revision_esperada=None):
+    """
+    Sube (sobrescribe) el Excel Maestro actualizado al mismo archivo en Drive.
+
+    - Si se indica revision_esperada y el archivo en Drive cambió desde
+      entonces, no se sube nada (MaestroModificadoError).
+    - Respaldo: la versión que se va a reemplazar se marca como "conservar
+      para siempre" en el historial de versiones de Drive, y la nueva también.
+      Para volver atrás: en Drive, clic derecho sobre el archivo ->
+      Información del archivo -> Administrar versiones.
+    Devuelve el id de la nueva versión.
+    """
     servicio = get_drive_service()
     if servicio is None:
         raise RuntimeError("No se pudo conectar a Google Drive para guardar el Maestro.")
 
     file_id = st.secrets["drive_maestro_file_id"]
 
+    revision_actual = obtener_revision_actual()
+    if revision_esperada is not None and revision_actual != revision_esperada:
+        raise MaestroModificadoError(
+            "El Maestro en Drive cambió desde que se procesó esta semana (alguien más lo guardó). "
+            "Vuelve a procesar para trabajar sobre la versión más reciente."
+        )
+
+    if revision_actual:
+        try:
+            _con_reintentos(lambda: servicio.revisions().update(
+                fileId=file_id, revisionId=revision_actual, body={"keepForever": True}).execute())
+        except Exception as e:
+            raise RuntimeError(f"No se pudo respaldar la versión anterior del Maestro en Drive: {e}")
+
     def _intento_subida():
         buffer_excel.seek(0)
         media = MediaIoBaseUpload(buffer_excel, mimetype=MIME_XLSX, resumable=True)
-        servicio.files().update(fileId=file_id, media_body=media).execute()
+        return servicio.files().update(
+            fileId=file_id, media_body=media, keepRevisionForever=True, fields="headRevisionId").execute()
 
-    _con_reintentos(_intento_subida)
+    respuesta = _con_reintentos(_intento_subida)
     # Dejamos el buffer listo para lectura otra vez (ej: el botón de descarga
     # en pantalla usa este mismo objeto después de subirlo a Drive).
     buffer_excel.seek(0)
+    return (respuesta or {}).get("headRevisionId")

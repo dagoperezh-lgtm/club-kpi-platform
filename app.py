@@ -13,8 +13,11 @@ import io
 import zipfile
 import unicodedata
 import random
-from datetime import time, datetime
+from datetime import time, datetime, date, timedelta
 from zoneinfo import ZoneInfo
+
+import semanas
+from semanas import es_columna_semana, clave_orden
 
 # Librerías de Word
 from docx import Document
@@ -41,8 +44,14 @@ def clean_string(text):
     
     # Paso 3: Filtrar solo los caracteres que no sean marcas de combinación (tildes)
     # Esto elimina físicamente el acento del caracter.
-    nombre_limpio_final = "".join([c for c in nombre_normalizado_nfkd if not unicodedata.combining(c)])
-    
+    nombre_sin_tildes = "".join([c for c in nombre_normalizado_nfkd if not unicodedata.combining(c)])
+
+    # Paso 4: Quitar emojis, banderas, comillas y otros símbolos, y dejar un
+    # solo espacio entre palabras. Así "Andre Hausberger 🇦🇹" y
+    # "Andre  Hausberger" quedan como el mismo atleta.
+    nombre_sin_simbolos = re.sub(r'[^A-Z0-9_ ]+', ' ', nombre_sin_tildes)
+    nombre_limpio_final = re.sub(r'\s+', ' ', nombre_sin_simbolos).strip()
+
     return nombre_limpio_final
 
 # -----------------------------------------------------------------------------
@@ -55,25 +64,45 @@ def to_mins(valor):
     en un número entero de minutos para permitir el cálculo del TPI.
     """
     # Si la celda está vacía, el valor es 0
-    if pd.isna(valor):
+    if valor is None:
         return 0
-        
-    # SALVAVIDAS CRÍTICO 1: Manejo nativo de objetos Timedelta de Pandas
-    # Esto evita el fallo de "0 days 02:30:00" que arrojaba ceros en las versiones previas
-    if isinstance(valor, pd.Timedelta):
-        return int(valor.total_seconds() // 60)
-    
-    # SALVAVIDAS CRÍTICO 2: El valor es un decimal de Excel (ej: 0.5 equivale a 12 horas)
-    # Excel guarda el tiempo como una fracción del día (1.0 = 24h)
-    if isinstance(valor, (float, int)):
-        if valor == 0:
+    try:
+        if pd.isna(valor):
             return 0
-        if valor < 1 and valor > 0:
-            return int(round(valor * 1440))
-        return int(valor)
-        
-    # SALVAVIDAS 3: El valor ya es un objeto de tiempo de Python (datetime.time)
-    if isinstance(valor, (time, datetime)):
+    except (TypeError, ValueError):
+        pass
+
+    # SALVAVIDAS CRÍTICO 1: duraciones (Timedelta de Pandas o timedelta de Python).
+    # Es como el Maestro guarda ahora los tiempos, y como Excel entrega las
+    # celdas con formato [h]:mm (incluye semanas de más de 24 horas).
+    if isinstance(valor, timedelta):
+        return int(valor.total_seconds() // 60)
+
+    # SALVAVIDAS CRÍTICO 2: El valor es un decimal de Excel (1.0 = 24 horas).
+    # Un decimal con parte fraccionaria es siempre una fracción de día, aunque
+    # sea mayor que 1 (ej: 2.09 = 50:10 horas). Un entero se interpreta como
+    # minutos escritos a mano (ej: 45).
+    if isinstance(valor, (bool, np.bool_)):
+        return 0
+    if isinstance(valor, (int, float, np.integer, np.floating)):
+        valor = float(valor)
+        if valor <= 0:
+            return 0
+        if valor.is_integer():
+            return int(valor)
+        return int(round(valor * 1440))
+
+    # SALVAVIDAS 3: objetos de fecha/hora de Python.
+    # Excel entrega una celda con formato "h:mm" mayor a 24 horas como una
+    # fecha de 1900 (ej: 26:10 -> 1900-01-01 02:10). Los días se recuperan
+    # contando desde el 31-12-1899, que es el "día cero" de Excel.
+    if isinstance(valor, datetime):
+        minutos_del_dia = (valor.hour * 60) + valor.minute
+        if valor.year <= 1900:
+            dias = (valor.date() - date(1899, 12, 31)).days
+            return (dias * 1440) + minutos_del_dia
+        return minutos_del_dia
+    if isinstance(valor, time):
         return (valor.hour * 60) + valor.minute
     
     # Convertir a texto para análisis de patrones
@@ -132,11 +161,18 @@ def to_hhmm_display(minutos):
     Convierte los minutos numéricos de vuelta a un formato legible 
     para las tablas de los reportes Word. Limitado a HH:MM por instrucción.
     """
-    horas = int(minutos // 60)
-    minutos_restantes = int(minutos % 60)
+    if minutos is None or pd.isna(minutos):
+        minutos = 0
+    if isinstance(minutos, timedelta):
+        minutos = minutos.total_seconds() / 60
+    minutos = int(round(float(minutos)))
+    signo = "-" if minutos < 0 else ""
+    minutos = abs(minutos)
+    horas = minutos // 60
+    minutos_restantes = minutos % 60
     
     # Entrega formato 02:30 (sin los segundos finales)
-    return f"{horas:02d}:{minutos_restantes:02d}"
+    return f"{signo}{horas:02d}:{minutos_restantes:02d}"
 
 
 # *****************************************************************************
@@ -222,8 +258,46 @@ def procesar_strava_excel(archivo_excel):
         
     # Calculamos el tiempo total real de la semana como la suma exacta de las tres disciplinas
     df_limpio['T_Mins_Real'] = df_limpio['N_Mins_Real'] + df_limpio['B_Mins_Real'] + df_limpio['R_Mins_Real']
-    
-    return df_limpio
+
+    return limpiar_filas_semana(df_limpio)
+
+
+def limpiar_filas_semana(df_semana):
+    """
+    Quita las filas sin nombre válido (vacías, "0", filas de totales) y deja
+    una sola fila por atleta. Si un atleta aparece dos veces en la misma
+    semana, se queda la fila con más minutos.
+    """
+    df = df_semana.copy()
+    df['Deportista'] = df['Deportista'].astype(str).str.strip()
+    llaves = df['Deportista'].apply(clean_string)
+    filas_validas = ~llaves.isin(LLAVES_BASURA) & ~llaves.str.startswith('TOTAL')
+    df = df[filas_validas].copy()
+    df['_llave'] = llaves[filas_validas]
+    df = df.sort_values('T_Mins_Real', ascending=False, kind='stable')
+    df = df.drop_duplicates(subset='_llave', keep='first')
+    return df.drop(columns='_llave').sort_index().reset_index(drop=True)
+
+
+# Llaves de nombre que no corresponden a un atleta real (filas basura del Maestro).
+LLAVES_BASURA = {'', '0', 'NAN', 'NONE', 'NAT', 'NULL'}
+
+# Límites de velocidad creíbles (km/h). Por encima son errores de GPS y no
+# deben entrar a rankings ni récords.
+LIMITES_VELOCIDAD_KMH = {
+    'B_Vel_Prom_Kmh': 60, 'B_Vel_Max_Kmh': 100,
+    'R_Vel_Prom_Kmh': 25, 'R_Vel_Max_Kmh': 30,
+}
+
+
+def sanear_metricas_strava(df_semana):
+    """Deja vacías las velocidades imposibles (picos de GPS) antes de rankear o guardar."""
+    df = df_semana.copy()
+    for columna, limite in LIMITES_VELOCIDAD_KMH.items():
+        if columna in df.columns:
+            valores = pd.to_numeric(df[columna], errors='coerce')
+            df[columna] = valores.where(valores <= limite)
+    return df
 
 # -----------------------------------------------------------------------------
 # 2.2 PARSER DEL PLAN INDIVIDUAL (METAS ESPECÍFICAS)
@@ -267,9 +341,57 @@ PILAS_COMENTARIOS = {}
 # documento (ej. en la sección "Completos" y luego en "Ciclismo").
 HISTORIAL_FRASES_ATLETA = {}
 
-def reiniciar_historial_frases():
-    global HISTORIAL_FRASES_ATLETA
+# Memoria entre semanas: frases que cada atleta (o el club, en los insights)
+# recibió en las últimas semanas. Se lee y se guarda en la hoja oculta
+# '_Memoria_Frases' del Maestro, para no repetir la misma frase semana a semana.
+MEMORIA_FRASES_RECIENTES = {}
+FRASES_ENTREGADAS_REPORTE = []
+
+# Cuántas semanas anteriores se recuerdan para no repetir frases.
+SEMANAS_MEMORIA_FRASES = 4
+HOJA_MEMORIA_FRASES = '_Memoria_Frases'
+CLAVE_CLUB = '__CLUB__'
+
+def reiniciar_historial_frases(df_memoria=None, etiqueta_semana=None):
+    """
+    Deja el motor de frases limpio para un reporte nuevo y carga la memoria
+    de las semanas anteriores (sin contar la semana que se está procesando,
+    por si es una corrección de una semana ya procesada).
+    """
+    global HISTORIAL_FRASES_ATLETA, PILAS_COMENTARIOS, MEMORIA_FRASES_RECIENTES, FRASES_ENTREGADAS_REPORTE
     HISTORIAL_FRASES_ATLETA = {}
+    PILAS_COMENTARIOS = {}
+    MEMORIA_FRASES_RECIENTES = {}
+    FRASES_ENTREGADAS_REPORTE = []
+
+    if df_memoria is None or df_memoria.empty:
+        return
+    columnas = {'Semana', 'Atleta', 'Clave', 'Frase'}
+    if not columnas.issubset(df_memoria.columns):
+        return
+    df_previas = df_memoria[df_memoria['Semana'].astype(str) != str(etiqueta_semana)]
+    semanas_previas = sorted({str(s) for s in df_previas['Semana']}, key=clave_orden)
+    semanas_recordadas = set(semanas_previas[-SEMANAS_MEMORIA_FRASES:])
+    for _, fila in df_previas.iterrows():
+        if str(fila['Semana']) in semanas_recordadas:
+            llave = (str(fila['Atleta']), str(fila['Clave']))
+            MEMORIA_FRASES_RECIENTES.setdefault(llave, set()).add(str(fila['Frase']))
+
+
+def construir_memoria_frases(df_memoria_anterior, etiqueta_semana):
+    """Devuelve la hoja '_Memoria_Frases' actualizada con las frases de este reporte."""
+    filas_nuevas = pd.DataFrame(
+        [{'Semana': etiqueta_semana, 'Atleta': atleta, 'Clave': clave, 'Frase': frase}
+         for atleta, clave, frase in FRASES_ENTREGADAS_REPORTE],
+        columns=['Semana', 'Atleta', 'Clave', 'Frase'])
+    if df_memoria_anterior is not None and not df_memoria_anterior.empty and 'Semana' in df_memoria_anterior.columns:
+        previas = df_memoria_anterior[df_memoria_anterior['Semana'].astype(str) != str(etiqueta_semana)]
+        df_total = pd.concat([previas[['Semana', 'Atleta', 'Clave', 'Frase']], filas_nuevas], ignore_index=True)
+    else:
+        df_total = filas_nuevas
+    semanas_guardadas = sorted({str(s) for s in df_total['Semana']}, key=clave_orden)
+    semanas_a_conservar = set(semanas_guardadas[-(SEMANAS_MEMORIA_FRASES + 1):])
+    return df_total[df_total['Semana'].astype(str).isin(semanas_a_conservar)].reset_index(drop=True)
 
 # -----------------------------------------------------------------------------
 # 3.1 CONSTANTES Y CLASIFICADORES
@@ -308,40 +430,44 @@ def clasificar_contexto_disciplinas(mins_n, mins_b, mins_r):
     return 'incompleto', faltantes
 
 def obtener_frase_base(clave, pool_frases, atleta=None):
-    global PILAS_COMENTARIOS
-    if clave not in PILAS_COMENTARIOS or not PILAS_COMENTARIOS[clave]:
-        temp = [str(f) for f in pool_frases]
-        random.shuffle(temp)
-        PILAS_COMENTARIOS[clave] = temp
+    """
+    Elige una frase del pool sin repetir:
+    1. Evita las frases que este atleta ya recibió en este reporte y en las
+       últimas semanas (memoria '_Memoria_Frases').
+    2. Si ya las recibió todas, acepta repetir una de semanas anteriores,
+       pero nunca una del mismo reporte (salvo que el pool sea muy chico).
+    La "pila" barajada reparte las frases entre atletas distintos, para que
+    no todos reciban la misma en la misma semana.
+    """
+    pool = [str(f) for f in pool_frases]
+    if not pool:
+        return ""
 
-    if atleta is None:
-        return PILAS_COMENTARIOS[clave].pop()
+    quien = str(atleta) if atleta is not None else CLAVE_CLUB
+    usadas_reporte = HISTORIAL_FRASES_ATLETA.setdefault(quien, {}).setdefault(clave, set())
+    usadas_recientes = MEMORIA_FRASES_RECIENTES.get((quien, clave), set())
 
-    # Modo con memoria por atleta: evita repetirle la misma frase dos veces
-    # dentro de este mismo reporte, aunque la pila ya se haya barajado de nuevo.
-    usadas = HISTORIAL_FRASES_ATLETA.setdefault(atleta, {}).setdefault(clave, set())
-    pila = PILAS_COMENTARIOS[clave]
+    candidatas = pool
+    for excluir in (usadas_reporte | usadas_recientes, usadas_reporte):
+        filtradas = [f for f in pool if f not in excluir]
+        if filtradas:
+            candidatas = filtradas
+            break
+
+    pila = PILAS_COMENTARIOS.setdefault(clave, [])
+    if not any(f in candidatas for f in pila):
+        pila[:] = random.sample(pool, len(pool))
+
+    frase = None
     for i in range(len(pila) - 1, -1, -1):
-        if pila[i] not in usadas:
+        if pila[i] in candidatas:
             frase = pila.pop(i)
-            usadas.add(frase)
-            return frase
+            break
+    if frase is None:
+        frase = random.choice(candidatas)
 
-    # Todo lo que quedaba en la pila ya se le entregó a este atleta antes:
-    # se repone la pila completa y se reintenta.
-    temp = [str(f) for f in pool_frases]
-    random.shuffle(temp)
-    PILAS_COMENTARIOS[clave] = temp
-    for i in range(len(temp) - 1, -1, -1):
-        if temp[i] not in usadas:
-            frase = temp.pop(i)
-            usadas.add(frase)
-            return frase
-
-    # El pool es más chico que la cantidad de veces que este atleta aparece
-    # en el reporte: ya usó todas las frases disponibles, se acepta repetir.
-    frase = temp.pop()
-    usadas.add(frase)
+    usadas_reporte.add(frase)
+    FRASES_ENTREGADAS_REPORTE.append((quien, clave, frase))
     return frase
 
 # -----------------------------------------------------------------------------
@@ -389,7 +515,7 @@ FRASES = {
         "{atleta} estuvo bajo su línea base. El registro pide una respuesta la próxima semana.",
     ],
     'estado_primer_registro_grupal': [
-        "{atleta} estrena su historial en MetriKM. Bienvenido al seguimiento semanal.",
+        "{atleta} estrena su historial en MetriKM. Le damos la bienvenida al seguimiento semanal.",
         "{atleta} entra al sistema esta semana. Este es el punto de partida desde el cual todo se mide.",
         "{atleta} debuta en el registro semanal. Desde aquí se construye la base de datos personal.",
         "{atleta} deja su primera huella en el Maestro. La próxima semana ya hay con qué comparar.",
@@ -428,7 +554,7 @@ FRASES = {
     ],
     'estado_primer_registro_individual': [
         "Esta es tu primera semana registrada en MetriKM. Desde aquí se construye todo.",
-        "Bienvenido al seguimiento semanal. Este registro es el punto de partida de tu historial personal.",
+        "Te damos la bienvenida al seguimiento semanal. Este registro es el punto de partida de tu historial personal.",
         "Primera semana en el sistema. La próxima ya tendrás con qué compararte.",
         "Debut en el Maestro. A partir de ahora cada semana suma a tu base de datos personal.",
         "Tu historial arranca hoy. Cada semana que sigue se compara contra este primer registro.",
@@ -449,7 +575,7 @@ FRASES = {
     'tpi_amarillo_grupal': [
         "Cumplió una buena parte del plan. Faltó poco para llegar a la zona verde.",
         "Adherencia razonable. El trabajo estuvo, aunque no al 100% de lo planificado.",
-        "En zona amarilla de TPI. Bien encaminado, con espacio para ajustar la próxima semana.",
+        "En zona amarilla de TPI. Va por buen camino, con espacio para ajustar la próxima semana.",
         "Cerca del objetivo de cumplimiento. El motor está encendido, falta un poco de bencina.",
         "Buena adherencia, sin ser perfecta. Eso también es parte del proceso.",
         "Rozó la zona verde. Un pequeño ajuste la próxima semana puede marcar la diferencia.",
@@ -478,7 +604,7 @@ FRASES = {
         "Tu TPI está en amarillo. El esfuerzo estuvo, faltó un poco más para cerrar el plan completo.",
         "Cerca del objetivo de cumplimiento. Un ajuste pequeño la próxima semana puede llevarte al verde.",
         "Adherencia razonable. El plan se respetó en buena parte, pero hay margen de mejora.",
-        "Zona amarilla de TPI. Bien encaminado, sin llegar al tope. La próxima semana tienes el dato.",
+        "Zona amarilla de TPI. Vas por buen camino, sin llegar al tope. La próxima semana tienes el dato.",
     ],
     'tpi_verde_individual': [
         "Adherencia en zona verde. Planificaste bien y ejecutaste mejor. Eso es lo que construye progreso.",
@@ -522,7 +648,7 @@ FRASES = {
     'sin_actividad_grupal': [
         "Sin actividad registrada esta semana. Descanso, viaje o contratiempo, la próxima semana cuenta.",
         "Semana en blanco. El cuerpo a veces necesita parar, pero el plan no espera.",
-        "No apareció en el registro esta semana. Esperamos verlo de vuelta pronto.",
+        "No apareció en el registro esta semana. Esperamos su regreso pronto.",
     ],
     'sin_actividad_individual': [
         "Sin actividad registrada esta semana. La próxima semana es la oportunidad de retomar.",
@@ -695,6 +821,66 @@ FRASES = {
 }
 
 # -----------------------------------------------------------------------------
+# 3.2b BANCOS DE FRASES PARA LOS INSIGHTS ESTRATÉGICOS DEL REPORTE GRUPAL
+# Cada insight se arma con los datos reales de la semana. Las variables entre
+# llaves se reemplazan con los números calculados. Usa la misma memoria
+# anti-repetición que el resto de las frases (clave del club).
+# -----------------------------------------------------------------------------
+FRASES_INSIGHTS = {
+    'insight_bici_dominante': ("Bici-dependencia", [
+        "El ciclismo se llevó el {pct_b} del tiempo del club. La bici sigue siendo el hijo favorito; el agua y el asfalto esperan su turno.",
+        "{pct_b} del volumen total fue sobre la bicicleta. Si le quitamos las bicis a este equipo, el reporte cabría en una servilleta.",
+        "Semana con sello de pedal: {pct_b} de las horas fueron de ciclismo. Natación ({pct_n}) y trote ({pct_r}) quedaron de teloneros.",
+        "La bici dominó el registro con {pct_b} del tiempo. Equilibrar las tres disciplinas sigue siendo la tarea pendiente.",
+    ]),
+    'insight_distribucion': ("Distribución del entrenamiento", [
+        "El tiempo del club se repartió en {pct_n} natación, {pct_b} ciclismo y {pct_r} trote.",
+        "Reparto de la semana: {pct_b} bici, {pct_r} trote y {pct_n} agua. Una distribución más pareja que de costumbre.",
+        "Natación {pct_n}, ciclismo {pct_b}, trote {pct_r}. Así se movió el club esta semana.",
+    ]),
+    'insight_volumen_sube': ("Volumen del club", [
+        "El club sumó {horas} horas, {var_pct} más que la semana anterior. El motor colectivo aceleró.",
+        "Subida de carga: {horas} horas en total, {var_pct} sobre la semana previa. Ojo con recuperar bien.",
+        "{horas} horas de entrenamiento del equipo, un alza de {var_pct}. La tendencia va para arriba.",
+    ]),
+    'insight_volumen_baja': ("Volumen del club", [
+        "El club registró {horas} horas, {var_pct} menos que la semana anterior. Semana de descarga o de agenda apretada.",
+        "Bajó el volumen colectivo: {horas} horas, una caída de {var_pct}. La próxima semana es para retomar.",
+        "{horas} horas en total, {var_pct} bajo la semana previa. El cuerpo agradece el respiro, el plan pide volver.",
+    ]),
+    'insight_volumen_estable': ("Volumen del club", [
+        "El club se mantuvo estable con {horas} horas, en línea con la semana anterior. Constancia colectiva.",
+        "{horas} horas de equipo, prácticamente igual que la semana previa. Volumen controlado.",
+        "Semana pareja: {horas} horas en total, sin grandes cambios respecto a la anterior.",
+    ]),
+    'insight_lider_incompleto': ("Detalle a mirar", [
+        "{atleta} estuvo en el top 3 de tiempo total, pero sin {faltantes}. El triatlón, por definición, incluye las tres disciplinas.",
+        "Gran volumen de {atleta}, aunque {faltantes} no apareció en su semana. Un recordatorio amistoso de que el triatlón tiene tres partes.",
+        "{atleta} lideró en horas pero dejó {faltantes} fuera. Volumen hay; falta repartirlo.",
+    ]),
+    'insight_sin_natacion': ("La deuda del agua", [
+        "{n} atletas activos no registraron natación esta semana. La piscina sigue siendo la disciplina más postergada.",
+        "La natación quedó fuera para {n} atletas activos. El agua también cuenta el día de la carrera.",
+        "{n} atletas entrenaron sin tocar el agua. Vale la pena agendar al menos una sesión de piscina.",
+    ]),
+    'insight_disciplina_alza': ("Disciplina en alza", [
+        "{disciplina} fue la que más creció: {var_pct} más que la semana anterior.",
+        "El gran salto de la semana fue en {disciplina}, con un alza de {var_pct} respecto a la previa.",
+        "{disciplina} sacó la cara: subió {var_pct} frente a la semana anterior.",
+    ]),
+    'insight_salto_personal': ("Salto de la semana", [
+        "{atleta} entrenó {diff} más que su media histórica. La mayor subida personal del club esta semana.",
+        "El mayor salto respecto a su propia media fue de {atleta}: {diff} por encima de lo habitual.",
+        "{atleta} superó su propia costumbre con {diff} sobre su media histórica.",
+    ]),
+    'insight_completos': ("Triatletas completos", [
+        "{n} atletas entrenaron las tres disciplinas, frente a {n_prev} la semana anterior.",
+        "Esta semana hubo {n} triatletas completos (la anterior fueron {n_prev}).",
+        "Las tres disciplinas aparecieron en {n} registros; la semana previa habían sido {n_prev}.",
+    ]),
+}
+
+# -----------------------------------------------------------------------------
 # 3.3 FUNCIÓN PRINCIPAL DE GENERACIÓN DE COMENTARIOS
 # -----------------------------------------------------------------------------
 
@@ -768,9 +954,8 @@ def generar_comentario(datos_de_fila, nombre_categoria, rank_posicion,
 
     comentario_final = ' '.join(comentarios)
 
-    if rank_posicion == 1 and destino == 'grupal':
-        comentario_final = f"🏆 {comentario_final}"
-
+    # El ícono del puesto (🏆, 🥇, 🏅) lo pone cada sección del reporte, para
+    # no duplicar íconos como "🏅 🏆".
     return comentario_final if comentario_final.strip() else f"{atleta} registró actividad esta semana."
 
 
@@ -954,17 +1139,21 @@ def calcular_kpis_tym(df_real, df_plan, metas_globales):
 
 
 # *****************************************************************************
-# SECCIÓN 5: MOTOR DE PERSISTENCIA Y ACTUALIZACIÓN DEL MAESTRO (FASE 1 - EXPANDIDA)
+# SECCIÓN 5: MOTOR DE PERSISTENCIA Y ACTUALIZACIÓN DEL MAESTRO
 # *****************************************************************************
-# Esta sección actualiza el libro Excel Histórico preservando las semanas
-# anteriores. Implementa un blindaje contra columnas duplicadas (sufijos _x, _y),
-# aplica la conversión a formato HH:MM estricto, reordena las columnas de 
-# semanas, inyecta la hoja de KPIs, redondea el CV a 2 decimales y aplica
-# un ordenamiento estricto y jerárquico a las pestañas del archivo final.
-# NUEVO: Genera y actualiza automáticamente la hoja 'Histórico_TPI'.
-# NUEVO (Fase 3a): Mantiene la hoja 'Records_Club' con la mejor marca
-# histórica de cada métrica (tiempo, distancia, velocidad, desnivel, TPI),
-# junto al atleta y el mes/año en que se logró.
+# Esta sección actualiza el libro Excel Histórico (el Maestro) con la semana
+# procesada:
+# - La semana la define la fecha (semana vencida), no un contador. Si la
+#   semana ya existe en el Maestro, se REEMPLAZA (corrección / nueva versión).
+# - Los tiempos se guardan como duraciones reales de Excel ([h]:mm), que se
+#   pueden sumar y graficar.
+# - 'Promedio' es la media de las semanas con actividad (> 0).
+# - Se quitan filas basura y se fusionan atletas duplicados.
+# - La hoja 'CV' guarda el coeficiente de variación real entre natación,
+#   ciclismo y trote; el TPI vive en 'Histórico_TPI'.
+# - 'Records_Club' guarda la mejor marca de cada métrica y la marca anterior,
+#   para poder corregir una semana sin perder el récord previo.
+# - 'Registro_Semanas' guarda las fechas y la versión de cada semana.
 
 MESES_ES = {
     1: 'Enero', 2: 'Febrero', 3: 'Marzo', 4: 'Abril', 5: 'Mayo', 6: 'Junio',
@@ -972,9 +1161,10 @@ MESES_ES = {
 }
 
 # (nombre_a_mostrar, columna_en_df_semana_actual, tipo_de_dato)
-# tipo_de_dato: 'tiempo' (HH:MM) | 'porcentaje' (XX.X%) | 'km' | 'kmh' | 'm'
+# tipo_de_dato: 'tiempo' (HH:MM) | 'km' | 'kmh' | 'm'
+# El TPI Global ya no tiene récord: tiene tope de 115% y muchos atletas lo
+# alcanzan, así que el "récord" quedaba para siempre en el primero que llegó.
 METRICAS_RECORD = [
-    ('TPI Global', 'TPI_Global', 'porcentaje'),
     ('Tiempo Total', 'T_Mins_Real', 'tiempo'),
     ('Tiempo Natación', 'N_Mins_Real', 'tiempo'),
     ('Tiempo Ciclismo', 'B_Mins_Real', 'tiempo'),
@@ -992,7 +1182,82 @@ METRICAS_RECORD = [
     ('Desnivel Trote', 'R_Desnivel_M', 'm'),
 ]
 
+COLUMNAS_RECORD = [
+    'Métrica', 'Récord', 'Valor_Numerico', 'Deportista', 'Fecha', 'Semana_Record',
+    'Récord_Anterior', 'Valor_Anterior', 'Deportista_Anterior', 'Fecha_Anterior', 'Semana_Anterior',
+]
 
+# Hojas históricas que se actualizan con la semana: nombre normalizado -> (columna, tipo)
+#   'tiempo'     -> minutos, se guarda como duración de Excel [h]:mm
+#   'porcentaje' -> TPI, se guarda como fracción (0-1.15) con 2 decimales
+#   'numero'     -> km, km/h, metros de desnivel: número con 2 decimales
+MAPEO_HOJAS_A_DATOS = {
+    'TIEMPO TOTAL': ('T_Mins_Real', 'tiempo'),
+    'NATACION': ('N_Mins_Real', 'tiempo'),
+    'BICICLETA': ('B_Mins_Real', 'tiempo'),
+    'CICLISMO': ('B_Mins_Real', 'tiempo'),
+    'TROTE': ('R_Mins_Real', 'tiempo'),
+    'RUNNING': ('R_Mins_Real', 'tiempo'),
+    'HISTORICO_TPI': ('TPI_Global', 'porcentaje'),
+    'HISTORICOTPI': ('TPI_Global', 'porcentaje'),
+    'DISTANCIA_NATACION': ('N_Km_Real', 'numero'),
+    'DISTANCIA_CICLISMO': ('B_Km_Real', 'numero'),
+    'DISTANCIA_TROTE': ('R_Km_Real', 'numero'),
+    'SALIDA_MAS_LARGA_CICLISMO': ('B_Salida_Mas_Larga_Km', 'numero'),
+    'SALIDA_MAS_LARGA_TROTE': ('R_Salida_Mas_Larga_Km', 'numero'),
+    'VELOCIDAD_PROM_CICLISMO': ('B_Vel_Prom_Kmh', 'numero'),
+    'VELOCIDAD_PROM_TROTE': ('R_Vel_Prom_Kmh', 'numero'),
+    'VELOCIDAD_MAX_CICLISMO': ('B_Vel_Max_Kmh', 'numero'),
+    'VELOCIDAD_MAX_TROTE': ('R_Vel_Max_Kmh', 'numero'),
+    'DESNIVEL_CICLISMO': ('B_Desnivel_M', 'numero'),
+    'DESNIVEL_TROTE': ('R_Desnivel_M', 'numero'),
+}
+
+HOJAS_METRICAS_NUEVAS = [
+    ('Distancia_Natación', 'N_Km_Real'),
+    ('Distancia_Ciclismo', 'B_Km_Real'),
+    ('Distancia_Trote', 'R_Km_Real'),
+    ('Salida_Mas_Larga_Ciclismo', 'B_Salida_Mas_Larga_Km'),
+    ('Salida_Mas_Larga_Trote', 'R_Salida_Mas_Larga_Km'),
+    ('Velocidad_Prom_Ciclismo', 'B_Vel_Prom_Kmh'),
+    ('Velocidad_Prom_Trote', 'R_Vel_Prom_Kmh'),
+    ('Velocidad_Max_Ciclismo', 'B_Vel_Max_Kmh'),
+    ('Velocidad_Max_Trote', 'R_Vel_Max_Kmh'),
+    ('Desnivel_Ciclismo', 'B_Desnivel_M'),
+    ('Desnivel_Trote', 'R_Desnivel_M'),
+]
+
+# Columnas de tiempo en las hojas semanales ("Sem 50")
+COLUMNAS_TIEMPO_HOJA_SEMANAL = ['Natación', 'Bicicleta', 'Trote', 'Tiempo Total']
+
+HOJA_REGISTRO_SEMANAS = 'Registro_Semanas'
+HOJA_SISTEMA = '_Sistema'
+HOJA_CV = 'CV'
+HOJA_TPI = 'Histórico_TPI'
+
+# Orden de las pestañas en el Maestro
+ORDEN_JERARQUIA = [
+    'NUMEROS DE SEMANA', 'NUMERO DE SEMANA', 'SEMANAS', 'CALENDARIO',
+    'REGISTRO_SEMANAS',
+    'TIEMPO TOTAL',
+    'NATACION',
+    'BICICLETA', 'CICLISMO',
+    'TROTE', 'RUNNING',
+    'CV',
+    'HISTORICO_TPI', 'HISTORICOTPI',
+    'KPI_ADHERENCIA_TPI',
+    'DISTANCIA_NATACION', 'DISTANCIA_CICLISMO', 'DISTANCIA_TROTE',
+    'SALIDA_MAS_LARGA_CICLISMO', 'SALIDA_MAS_LARGA_TROTE',
+    'VELOCIDAD_PROM_CICLISMO', 'VELOCIDAD_PROM_TROTE',
+    'VELOCIDAD_MAX_CICLISMO', 'VELOCIDAD_MAX_TROTE',
+    'DESNIVEL_CICLISMO', 'DESNIVEL_TROTE',
+    'RECORDS_CLUB',
+]
+
+
+# -----------------------------------------------------------------------------
+# 5.1 UTILIDADES GENERALES DEL MAESTRO
+# -----------------------------------------------------------------------------
 def formatear_valor_record(valor, tipo):
     if tipo == 'tiempo':
         return to_hhmm_display(valor)
@@ -1007,388 +1272,657 @@ def formatear_valor_record(valor, tipo):
     return round(float(valor), 2)
 
 
-def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana):
-    """
-    Mantiene la hoja 'Records_Club': la mejor marca histórica lograda en
-    cada métrica, con el atleta, la fecha exacta en que se logró y la
-    etiqueta de semana (ej. 'Sem 34') del procesamiento que la estableció.
-    Solo se actualiza si el valor de esta semana supera al récord ya
-    guardado; si esta semana no trae el dato (ej. modo Excel manual para
-    una métrica nueva), el récord existente se conserva intacto.
+def fecha_en_texto(fecha):
+    return f"{fecha.day} de {MESES_ES[fecha.month].lower()} de {fecha.year}"
 
-    'Semana_Record' es la señal exacta de "¿se batió justo en este
-    procesamiento?": se fija aquí, en el momento de la comparación, en
-    vez de inferirse después comparando meses (lo que hacía que un récord
-    de una semana anterior del mismo mes calendario reapareciera como
-    "¡NUEVO RÉCORD!" en cada reporte siguiente).
+
+def buscar_hoja(dict_dfs, nombre):
+    """Devuelve (nombre_real, df) de la hoja cuyo nombre normalizado coincide, o (None, None)."""
+    buscado = clean_string(nombre)
+    sinonimos = [{'BICICLETA', 'CICLISMO'}, {'TROTE', 'RUNNING'}, {'HISTORICO_TPI', 'HISTORICOTPI'}]
+    for nombre_real, df in dict_dfs.items():
+        clave = clean_string(nombre_real)
+        if clave == buscado or any(buscado in grupo and clave in grupo for grupo in sinonimos):
+            return nombre_real, df
+    return None, None
+
+
+def columna_identidad(df):
+    for candidata in ('Nombre', 'Deportista', 'Nombre del Deportista'):
+        if candidata in df.columns:
+            return candidata
+    return df.columns[0]
+
+
+def columnas_semana(df, excluir=None):
+    columnas = [c for c in df.columns if es_columna_semana(c)]
+    if excluir is not None:
+        columnas = [c for c in columnas if str(c).strip() != str(excluir)]
+    return sorted(columnas, key=clave_orden)
+
+
+def minutos_a_duracion(serie_minutos):
+    """Serie de minutos -> duraciones de Pandas (se escriben como [h]:mm en Excel)."""
+    minutos = pd.to_numeric(serie_minutos, errors='coerce').fillna(0).round().astype(int)
+    return pd.to_timedelta(minutos, unit='m')
+
+
+def promedio_semanas_activas(df, columnas):
+    """Promedio por fila considerando solo las semanas con valor > 0 (0 si no hay ninguna)."""
+    if not columnas:
+        return pd.Series(0.0, index=df.index)
+    valores = df[columnas].apply(pd.to_numeric, errors='coerce')
+    return valores.where(valores > 0).mean(axis=1).fillna(0.0)
+
+
+def leer_hoja_sistema(dict_dfs):
+    _, df = buscar_hoja(dict_dfs, HOJA_SISTEMA)
+    if df is None or not {'Clave', 'Valor'}.issubset(df.columns):
+        return {}
+    return {str(k): str(v) for k, v in zip(df['Clave'], df['Valor'])}
+
+
+def escribir_hoja_sistema(dict_dfs, valores):
+    nombre_real, _ = buscar_hoja(dict_dfs, HOJA_SISTEMA)
+    if nombre_real is not None:
+        del dict_dfs[nombre_real]
+    dict_dfs[HOJA_SISTEMA] = pd.DataFrame({'Clave': list(valores.keys()), 'Valor': list(valores.values())})
+
+
+# -----------------------------------------------------------------------------
+# 5.2 NORMALIZACIÓN DE HOJAS HISTÓRICAS (TIEMPO / TPI / MÉTRICAS)
+# -----------------------------------------------------------------------------
+def normalizar_hoja_historica(df_hoja, tipo_dato, nombre_hoja, registro_fusiones, excluir_columna=None):
     """
-    nombre_normalizado_buscado = clean_string('Records_Club')
-    hoja_existente = None
-    for nombre_real, df_hoja in dict_dfs_originales.items():
-        if clean_string(nombre_real) == nombre_normalizado_buscado:
-            hoja_existente = df_hoja
-            break
+    Deja una hoja histórica lista para operar:
+    - columnas de semana como números (minutos para tiempos),
+    - sin filas basura (nombre vacío o "0"),
+    - una sola fila por atleta (los duplicados se fusionan semana a semana,
+      quedándose con el valor mayor, que es el que traía el dato real).
+    Devuelve (df con columna 'MatchKey', nombre de la columna de identidad).
+    """
+    df = df_hoja.copy()
+    columnas_descartar = [c for c in df.columns
+                          if str(c) == 'MatchKey' or str(c).endswith('_x') or str(c).endswith('_y')
+                          or str(c).startswith('Unnamed')
+                          or (excluir_columna is not None and str(c).strip() == str(excluir_columna))]
+    df = df.drop(columns=columnas_descartar)
+    col_id = columna_identidad(df)
+
+    for col in columnas_semana(df):
+        if tipo_dato == 'tiempo':
+            df[col] = df[col].apply(to_mins)
+        else:
+            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0.0).round(2)
+
+    df['MatchKey'] = df[col_id].apply(clean_string)
+    df = df[~df['MatchKey'].isin(LLAVES_BASURA)].copy()
+
+    if df['MatchKey'].duplicated().any():
+        cols_sem = columnas_semana(df)
+        filas = []
+        for _, grupo in df.groupby('MatchKey', sort=False):
+            if len(grupo) == 1:
+                filas.append(grupo.iloc[0])
+                continue
+            actividad = grupo[cols_sem].sum(axis=1) if cols_sem else pd.Series(0, index=grupo.index)
+            fila_base = grupo.loc[actividad.idxmax()].copy()
+            for col in cols_sem:
+                fila_base[col] = grupo[col].max()
+            filas.append(fila_base)
+            registro_fusiones.append({
+                'Hoja': nombre_hoja,
+                'Filas fusionadas': ' + '.join(grupo[col_id].astype(str)),
+                'Queda como': str(fila_base[col_id]),
+            })
+        df = pd.DataFrame(filas)
+
+    return df.reset_index(drop=True), col_id
+
+
+def finalizar_hoja_historica(df, tipo_dato, col_id):
+    """Ordena semanas, recalcula Promedio / Tiempo Acumulado / Posición y da formato final."""
+    cols_sem = columnas_semana(df)
+    for col in cols_sem:
+        df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0.0)
+
+    columnas_fijas = [c for c in df.columns if not es_columna_semana(c) and c != 'MatchKey']
+    df = df[columnas_fijas + cols_sem].copy()
+
+    if tipo_dato == 'tiempo':
+        if 'Tiempo Acumulado' in df.columns:
+            df['Tiempo Acumulado'] = df[cols_sem].sum(axis=1) if cols_sem else 0
+        if 'Promedio' in df.columns:
+            df['Promedio'] = promedio_semanas_activas(df, cols_sem)
+        if 'Posición' in df.columns:
+            base_ranking = df['Tiempo Acumulado'] if 'Tiempo Acumulado' in df.columns else df[cols_sem].sum(axis=1)
+            df['Posición'] = base_ranking.rank(ascending=False, method='min').astype(int)
+        for col in cols_sem + [c for c in ('Tiempo Acumulado', 'Promedio') if c in df.columns]:
+            df[col] = minutos_a_duracion(df[col])
+    else:
+        if 'Promedio' in df.columns:
+            df['Promedio'] = promedio_semanas_activas(df, cols_sem).round(2)
+
+    df[col_id] = df[col_id].astype(str)
+    return df.reset_index(drop=True)
+
+
+# -----------------------------------------------------------------------------
+# 5.3 HOJA CV (COEFICIENTE DE VARIACIÓN REAL) Y MIGRACIÓN DEL TPI
+# -----------------------------------------------------------------------------
+def migrar_tpi_desde_cv(dict_dfs, registro_fusiones):
+    """
+    Hasta ahora la hoja 'CV' guardaba el TPI. Antes de reconstruirla, las
+    semanas que solo están en 'CV' (las primeras de la temporada) se copian a
+    'Histórico_TPI' para no perder ese historial. Se hace una sola vez.
+    """
+    sistema = leer_hoja_sistema(dict_dfs)
+    if sistema.get('cv_reconstruido') == 'si':
+        return
+    nombre_cv, df_cv = buscar_hoja(dict_dfs, HOJA_CV)
+    nombre_tpi, df_tpi = buscar_hoja(dict_dfs, HOJA_TPI)
+    if df_cv is None or df_tpi is None:
+        return
+
+    cv_norm, _ = normalizar_hoja_historica(df_cv, 'porcentaje', nombre_cv, [])
+    tpi_norm, col_id_tpi = normalizar_hoja_historica(df_tpi, 'porcentaje', nombre_tpi, registro_fusiones)
+    columnas_faltantes = [c for c in columnas_semana(cv_norm) if c not in tpi_norm.columns]
+    if not columnas_faltantes:
+        return
+
+    tpi_norm = pd.merge(tpi_norm, cv_norm[['MatchKey'] + columnas_faltantes], on='MatchKey', how='left')
+    for col in columnas_faltantes:
+        tpi_norm[col] = tpi_norm[col].fillna(0.0)
+    dict_dfs[nombre_tpi] = finalizar_hoja_historica(tpi_norm, 'porcentaje', col_id_tpi)
+
+
+def reconstruir_hoja_cv(dict_dfs):
+    """
+    Recalcula la hoja 'CV' completa desde las hojas de Natación, Ciclismo y
+    Trote: CV = desviación estándar / promedio de los minutos de las tres
+    disciplinas. 0 = equilibrio perfecto; mientras más alto, más desbalance.
+    Solo se calcula en las semanas en que el atleta hizo las tres
+    disciplinas (las demás quedan vacías).
+    """
+    hojas = {}
+    for disciplina in ('NATACION', 'BICICLETA', 'TROTE'):
+        _, df = buscar_hoja(dict_dfs, disciplina)
+        if df is None:
+            return
+        df = df.copy()
+        df['MatchKey'] = df[columna_identidad(df)].apply(clean_string)
+        df = df[~df['MatchKey'].isin(LLAVES_BASURA)].drop_duplicates('MatchKey')
+        hojas[disciplina] = df
+
+    _, df_total = buscar_hoja(dict_dfs, 'TIEMPO TOTAL')
+    df_base = df_total if df_total is not None else hojas['NATACION']
+    nombres = {}
+    for df in [df_base] + list(hojas.values()):
+        col_id = columna_identidad(df)
+        for nombre in df[col_id]:
+            llave = clean_string(nombre)
+            if llave not in LLAVES_BASURA and llave not in nombres:
+                nombres[llave] = str(nombre)
+
+    semanas_comunes = set(columnas_semana(hojas['NATACION']))
+    semanas_comunes &= set(columnas_semana(hojas['BICICLETA']))
+    semanas_comunes &= set(columnas_semana(hojas['TROTE']))
+    semanas_ordenadas = sorted(semanas_comunes, key=clave_orden)
+
+    indices = {d: df.set_index('MatchKey') for d, df in hojas.items()}
+    filas = []
+    for llave, nombre in nombres.items():
+        fila = {'Nombre': nombre}
+        for semana in semanas_ordenadas:
+            minutos = []
+            for disciplina in ('NATACION', 'BICICLETA', 'TROTE'):
+                tabla = indices[disciplina]
+                valor = tabla.at[llave, semana] if llave in tabla.index else 0
+                minutos.append(to_mins(valor))
+            if all(m > 0 for m in minutos):
+                fila[semana] = round(float(np.std(minutos) / np.mean(minutos)), 2)
+            else:
+                fila[semana] = np.nan
+        filas.append(fila)
+
+    df_cv = pd.DataFrame(filas, columns=['Nombre'] + semanas_ordenadas)
+    df_cv.insert(1, 'Promedio', df_cv[semanas_ordenadas].mean(axis=1).round(2) if semanas_ordenadas else np.nan)
+    df_cv.insert(0, 'Posición', df_cv['Promedio'].rank(ascending=True, method='min').astype('Int64'))
+
+    nombre_cv, _ = buscar_hoja(dict_dfs, HOJA_CV)
+    dict_dfs[nombre_cv or HOJA_CV] = df_cv
+
+
+# -----------------------------------------------------------------------------
+# 5.4 HOJA DE RÉCORDS DEL CLUB
+# -----------------------------------------------------------------------------
+def _valor_o_none(valor):
+    if valor is None:
+        return None
+    try:
+        if pd.isna(valor):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return valor
+
+
+def actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana, fecha_record):
+    """
+    Mantiene la hoja 'Records_Club': la mejor marca histórica de cada métrica,
+    con el atleta, la fecha y la semana en que se logró, más la marca anterior.
+
+    Guardar la marca anterior permite CORREGIR una semana: si el récord
+    vigente se estableció en la misma semana que se está reprocesando, se
+    compara contra la marca anterior (no contra el valor de la versión
+    equivocada).
+    """
+    _, hoja_existente = buscar_hoja(dict_dfs_originales, 'Records_Club')
 
     registros_previos = {}
     if hoja_existente is not None:
         for _, fila in hoja_existente.iterrows():
-            registros_previos[fila.get('Métrica')] = {
-                'valor_numerico': fila.get('Valor_Numerico'),
-                'valor_mostrado': fila.get('Récord'),
-                'deportista': fila.get('Deportista'),
-                'fecha': fila.get('Fecha'),
-                'semana': fila.get('Semana_Record'),
-            }
+            registros_previos[fila.get('Métrica')] = {c: _valor_o_none(fila.get(c)) for c in COLUMNAS_RECORD}
 
-    ahora = datetime.now(ZoneInfo("America/Santiago"))
-    fecha_actual = f"{ahora.day} de {MESES_ES[ahora.month].lower()} de {ahora.year}"
+    def marca_anterior_de(registro):
+        if registro is None or _valor_o_none(registro.get('Valor_Anterior')) is None:
+            return None
+        return {
+            'Récord': registro.get('Récord_Anterior'), 'Valor_Numerico': registro.get('Valor_Anterior'),
+            'Deportista': registro.get('Deportista_Anterior'), 'Fecha': registro.get('Fecha_Anterior'),
+            'Semana_Record': registro.get('Semana_Anterior'),
+        }
+
+    def fila_record(nombre_metrica, vigente, anterior):
+        fila = {c: None for c in COLUMNAS_RECORD}
+        fila['Métrica'] = nombre_metrica
+        for c in ('Récord', 'Valor_Numerico', 'Deportista', 'Fecha', 'Semana_Record'):
+            fila[c] = vigente.get(c)
+        if anterior is not None:
+            fila['Récord_Anterior'] = anterior.get('Récord')
+            fila['Valor_Anterior'] = anterior.get('Valor_Numerico')
+            fila['Deportista_Anterior'] = anterior.get('Deportista')
+            fila['Fecha_Anterior'] = anterior.get('Fecha')
+            fila['Semana_Anterior'] = anterior.get('Semana_Record')
+        return fila
 
     filas_finales = []
     for nombre_metrica, columna, tipo in METRICAS_RECORD:
         record_previo = registros_previos.get(nombre_metrica)
 
+        # Marca a superar: si el récord vigente es de esta misma semana
+        # (reproceso), la referencia es la marca anterior.
+        if record_previo is not None and str(record_previo.get('Semana_Record')) == str(etiqueta_semana):
+            referencia = marca_anterior_de(record_previo)
+        else:
+            referencia = record_previo
+
         if columna not in df_semana_actual.columns:
-            # Esta semana no trae este dato; se conserva el récord previo tal cual (si existe)
             if record_previo is not None:
-                filas_finales.append({
-                    'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
-                    'Valor_Numerico': record_previo['valor_numerico'],
-                    'Deportista': record_previo['deportista'], 'Fecha': record_previo['fecha'],
-                    'Semana_Record': record_previo['semana'],
-                })
+                filas_finales.append(fila_record(nombre_metrica, record_previo, marca_anterior_de(record_previo)))
             continue
 
         serie_semana = pd.to_numeric(df_semana_actual[columna], errors='coerce').fillna(0)
         serie_semana_positiva = serie_semana[serie_semana > 0]
 
-        valor_previo = record_previo['valor_numerico'] if record_previo else None
-        valor_max_semana = None
-        deportista_max_semana = None
+        valor_referencia = _valor_o_none(referencia.get('Valor_Numerico')) if referencia else None
+        if valor_referencia is not None:
+            valor_referencia = pd.to_numeric(valor_referencia, errors='coerce')
+            valor_referencia = None if pd.isna(valor_referencia) else float(valor_referencia)
+
         if not serie_semana_positiva.empty:
             idx_max = serie_semana_positiva.idxmax()
-            valor_max_semana = serie_semana_positiva.loc[idx_max]
-            deportista_max_semana = df_semana_actual.loc[idx_max, 'Deportista']
-
-        if valor_max_semana is not None and (valor_previo is None or valor_max_semana > valor_previo):
-            filas_finales.append({
-                'Métrica': nombre_metrica,
-                'Récord': formatear_valor_record(valor_max_semana, tipo),
-                'Valor_Numerico': round(float(valor_max_semana), 4),
-                'Deportista': deportista_max_semana,
-                'Fecha': fecha_actual,
-                'Semana_Record': etiqueta_semana,
-            })
-        elif record_previo is not None:
-            filas_finales.append({
-                'Métrica': nombre_metrica, 'Récord': record_previo['valor_mostrado'],
-                'Valor_Numerico': record_previo['valor_numerico'],
-                'Deportista': record_previo['deportista'], 'Fecha': record_previo['fecha'],
-                'Semana_Record': record_previo['semana'],
-            })
-        # Si no hay valor esta semana y tampoco había récord previo, todavía no hay
-        # récord para esa métrica: no se agrega fila (evita mostrar un 0 falso).
-
-    return pd.DataFrame(filas_finales)
-
-
-def calcular_siguiente_etiqueta_semana(dict_dfs_maestro):
-    """
-    Revisa todas las hojas del Maestro y busca el número de semana más alto
-    ya guardado en columnas con formato 'Sem XX'. Devuelve la etiqueta de
-    la semana siguiente (ej: si la más alta guardada es 'Sem 32', devuelve
-    'Sem 33'). Si el Maestro todavía no tiene ninguna semana, empieza en
-    'Sem 01'.
-    """
-    patron_semana = re.compile(r'^SEM\s*(\d+)$', re.IGNORECASE)
-    numero_maximo = 0
-    for df_hoja in dict_dfs_maestro.values():
-        for columna in df_hoja.columns:
-            coincidencia = patron_semana.match(str(columna).strip())
-            if coincidencia:
-                numero_maximo = max(numero_maximo, int(coincidencia.group(1)))
-    return f"Sem {numero_maximo + 1:02d}"
-
-
-def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, etiqueta_semana):
-    """
-    Actualiza hoja por hoja el archivo Maestro.
-    Garantiza que la información se indexe correctamente a cada atleta
-    y que la historia no se borre ni se convierta en ceros, formateando todo a HH:MM.
-    """
-    dict_dfs_actualizados = {}
-
-    # --- NUEVA EXPANSIÓN: ASEGURAR EXISTENCIA DE LA HOJA HISTÓRICO TPI ---
-    # Verificamos si ya existe una hoja para el histórico de adherencia
-    hoja_tpi_existente = any(clean_string(k) in ['HISTORICO_TPI', 'HISTÓRICO_TPI', 'HISTORICOTPI'] for k in dict_dfs_originales.keys())
-
-    if not hoja_tpi_existente:
-        # Si no existe, la creamos como una hoja base con los deportistas de la semana actual
-        df_historico_tpi = pd.DataFrame()
-        df_historico_tpi['Deportista'] = df_semana_actual['Deportista']
-        dict_dfs_originales['Histórico_TPI'] = df_historico_tpi
-
-    # --- NUEVA EXPANSIÓN (Fase 3a): HOJAS DE HISTÓRICO DE MÉTRICAS NUEVAS ---
-    # Solo se crean si esta semana viene con datos automáticos de Strava
-    # (columnas de distancia/velocidad/desnivel). En modo Excel manual esas
-    # columnas no existen, así que estas hojas simplemente no se tocan.
-    HOJAS_METRICAS_NUEVAS = [
-        ('Distancia_Natación', 'N_Km_Real'),
-        ('Distancia_Ciclismo', 'B_Km_Real'),
-        ('Distancia_Trote', 'R_Km_Real'),
-        ('Salida_Mas_Larga_Ciclismo', 'B_Salida_Mas_Larga_Km'),
-        ('Salida_Mas_Larga_Trote', 'R_Salida_Mas_Larga_Km'),
-        ('Velocidad_Prom_Ciclismo', 'B_Vel_Prom_Kmh'),
-        ('Velocidad_Prom_Trote', 'R_Vel_Prom_Kmh'),
-        ('Velocidad_Max_Ciclismo', 'B_Vel_Max_Kmh'),
-        ('Velocidad_Max_Trote', 'R_Vel_Max_Kmh'),
-        ('Desnivel_Ciclismo', 'B_Desnivel_M'),
-        ('Desnivel_Trote', 'R_Desnivel_M'),
-    ]
-    nombres_hojas_existentes_normalizados = {clean_string(k) for k in dict_dfs_originales.keys()}
-    for nombre_hoja_bonito, columna_datos in HOJAS_METRICAS_NUEVAS:
-        if columna_datos not in df_semana_actual.columns:
-            continue  # esta semana no trajo el dato (modo Excel manual), no crear la hoja
-        if clean_string(nombre_hoja_bonito) in nombres_hojas_existentes_normalizados:
-            continue  # ya existe, se actualizará con el resto del histórico
-        df_hoja_nueva = pd.DataFrame()
-        df_hoja_nueva['Deportista'] = df_semana_actual['Deportista']
-        df_hoja_nueva['Promedio'] = 0.0
-        dict_dfs_originales[nombre_hoja_bonito] = df_hoja_nueva
-
-    # 1. Mapeo Extendido de Disciplinas (Sincronización de Pestañas)
-    # Cada entrada es (columna_en_df_semana_actual, tipo_de_dato):
-    #   'tiempo'     -> minutos, se muestra como HH:MM
-    #   'porcentaje' -> TPI/CV, se guarda como fracción (0-1.15) con 2 decimales
-    #   'numero'     -> km, km/h, metros de desnivel: número con 2 decimales, sin conversión
-    mapeo_hojas_a_datos = {
-        'TIEMPO TOTAL': ('T_Mins_Real', 'tiempo'),
-        'NATACION': ('N_Mins_Real', 'tiempo'),
-        'NATACIÓN': ('N_Mins_Real', 'tiempo'),
-        'BICICLETA': ('B_Mins_Real', 'tiempo'),
-        'CICLISMO': ('B_Mins_Real', 'tiempo'),
-        'TROTE': ('R_Mins_Real', 'tiempo'),
-        'RUNNING': ('R_Mins_Real', 'tiempo'),
-        'CV': ('TPI_Global', 'porcentaje'),
-        'HISTORICO_TPI': ('TPI_Global', 'porcentaje'),
-        'HISTÓRICO_TPI': ('TPI_Global', 'porcentaje'),
-        'HISTORICOTPI': ('TPI_Global', 'porcentaje'),
-        'DISTANCIA_NATACION': ('N_Km_Real', 'numero'),
-        'DISTANCIA_CICLISMO': ('B_Km_Real', 'numero'),
-        'DISTANCIA_TROTE': ('R_Km_Real', 'numero'),
-        'SALIDA_MAS_LARGA_CICLISMO': ('B_Salida_Mas_Larga_Km', 'numero'),
-        'SALIDA_MAS_LARGA_TROTE': ('R_Salida_Mas_Larga_Km', 'numero'),
-        'VELOCIDAD_PROM_CICLISMO': ('B_Vel_Prom_Kmh', 'numero'),
-        'VELOCIDAD_PROM_TROTE': ('R_Vel_Prom_Kmh', 'numero'),
-        'VELOCIDAD_MAX_CICLISMO': ('B_Vel_Max_Kmh', 'numero'),
-        'VELOCIDAD_MAX_TROTE': ('R_Vel_Max_Kmh', 'numero'),
-        'DESNIVEL_CICLISMO': ('B_Desnivel_M', 'numero'),
-        'DESNIVEL_TROTE': ('R_Desnivel_M', 'numero'),
-    }
-
-    # Normalizamos los nombres de las pestañas reales del archivo subido
-    hojas_reales_normalizadas = {clean_string(nombre): nombre for nombre in dict_dfs_originales.keys()}
-
-    # Diccionario para mapear MatchKey a Nombres reales de la semana actual (Para atletas nuevos)
-    mapeo_nombres_nuevos = df_semana_actual.set_index('MatchKey')['Deportista'].to_dict()
-
-    # 2. Bucle de Procesamiento: Hoja por Hoja
-    for nombre_hoja_original in dict_dfs_originales.keys():
-        nombre_normalizado = clean_string(nombre_hoja_original)
-
-        # Verificamos si la pestaña actual es una disciplina a actualizar
-        if nombre_normalizado in mapeo_hojas_a_datos:
-            columna_datos_a_extraer, tipo_dato = mapeo_hojas_a_datos[nombre_normalizado]
-
-            if columna_datos_a_extraer not in df_semana_actual.columns:
-                # La semana actual no trae este dato (ej: hoja de una métrica nueva
-                # pero esta semana se procesó en modo Excel manual). Se deja la
-                # hoja tal cual estaba, sin agregar una columna vacía.
-                dict_dfs_actualizados[nombre_hoja_original] = dict_dfs_originales[nombre_hoja_original]
+            valor_max_semana = float(serie_semana_positiva.loc[idx_max])
+            if valor_referencia is None or valor_max_semana > valor_referencia:
+                nuevo = {
+                    'Récord': formatear_valor_record(valor_max_semana, tipo),
+                    'Valor_Numerico': round(valor_max_semana, 4),
+                    'Deportista': df_semana_actual.loc[idx_max, 'Deportista'],
+                    'Fecha': fecha_record,
+                    'Semana_Record': etiqueta_semana,
+                }
+                filas_finales.append(fila_record(nombre_metrica, nuevo, referencia))
                 continue
 
-            df_hoja_historia = dict_dfs_originales[nombre_hoja_original].copy()
+        if referencia is not None:
+            filas_finales.append(fila_record(nombre_metrica, referencia, marca_anterior_de(referencia)))
+        # Si no hay valor esta semana y tampoco había récord previo, todavía no
+        # hay récord para esa métrica: no se agrega fila (evita mostrar un 0 falso).
 
-            # --- IDENTIFICACIÓN DEL DEPORTISTA ---
-            col_identidad_maestro = 'Nombre' if 'Nombre' in df_hoja_historia.columns else \
-                                   ('Deportista' if 'Deportista' in df_hoja_historia.columns else df_hoja_historia.columns[0])
+    return pd.DataFrame(filas_finales, columns=COLUMNAS_RECORD)
 
-            # Generamos la llave maestra (MatchKey) para un cruce seguro
-            df_hoja_historia['MatchKey'] = df_hoja_historia[col_identidad_maestro].apply(clean_string)
 
-            # --- BLINDAJE ANTI-DUPLICADOS Y LIMPIEZA DE BASURA ---
-            columnas_basura = [c for c in df_hoja_historia.columns if etiqueta_semana in str(c) or str(c).endswith('_x') or str(c).endswith('_y')]
-            if columnas_basura:
-                df_hoja_historia = df_hoja_historia.drop(columns=columnas_basura)
+# -----------------------------------------------------------------------------
+# 5.5 REGISTRO DE SEMANAS (FECHAS Y VERSIONES)
+# -----------------------------------------------------------------------------
+def semana_existe_en_maestro(dict_dfs, etiqueta_semana):
+    """True si la etiqueta ya aparece como hoja o como columna en el Maestro."""
+    for nombre_hoja, df in dict_dfs.items():
+        if str(nombre_hoja).strip() == etiqueta_semana:
+            return True
+        if any(str(c).strip() == etiqueta_semana for c in df.columns):
+            return True
+    return False
 
-            # --- SALVACIÓN Y PURIFICACIÓN DEL HISTORIAL ---
-            columnas_semanas_viejas = [c for c in df_hoja_historia.columns if str(c).startswith('Sem')]
 
-            for col_vieja in columnas_semanas_viejas:
-                if tipo_dato == 'tiempo':
-                    df_hoja_historia[col_vieja] = df_hoja_historia[col_vieja].apply(to_mins)
-                else:
-                    # TPI/CV y métricas nuevas (km, km/h, desnivel): numérico con 2 decimales
-                    df_hoja_historia[col_vieja] = pd.to_numeric(df_hoja_historia[col_vieja], errors='coerce').fillna(0.0).round(2)
+def info_version_semana(dict_dfs, etiqueta_semana):
+    """
+    Devuelve (version_actual, fila_registro) de la semana en el Maestro.
+    version_actual = 0 si la semana no existe; si existe pero no tiene
+    registro (semanas antiguas) se considera versión 1.
+    """
+    _, df_registro = buscar_hoja(dict_dfs, HOJA_REGISTRO_SEMANAS)
+    if df_registro is not None and 'Semana' in df_registro.columns:
+        filas = df_registro[df_registro['Semana'].astype(str).str.strip() == etiqueta_semana]
+        if not filas.empty:
+            fila = filas.iloc[-1]
+            version = pd.to_numeric(fila.get('Versión'), errors='coerce')
+            return (int(version) if pd.notna(version) else 1), fila
+    if semana_existe_en_maestro(dict_dfs, etiqueta_semana):
+        return 1, None
+    return 0, None
 
-            # --- PREPARACIÓN DE LA NOVEDAD (DATOS DE LA SEMANA) ---
-            df_novedad = df_semana_actual[['MatchKey', columna_datos_a_extraer]].copy()
 
-            if tipo_dato == 'tiempo':
-                df_novedad[etiqueta_semana] = df_novedad[columna_datos_a_extraer]
-            elif tipo_dato == 'porcentaje':
-                # La novedad de TPI/CV se guarda como fracción, redondeada a 2 decimales
-                df_novedad[etiqueta_semana] = (df_novedad[columna_datos_a_extraer] / 100.0).round(2)
-            else:
-                # Métricas nuevas: número tal cual (km, km/h, metros), redondeado a 2 decimales
-                df_novedad[etiqueta_semana] = pd.to_numeric(df_novedad[columna_datos_a_extraer], errors='coerce').fillna(0.0).round(2)
+def actualizar_registro_semanas(dict_dfs, info_semana, fuente):
+    etiqueta = info_semana['etiqueta']
+    version_actual, _ = info_version_semana(dict_dfs, etiqueta)
+    nombre_real, df_registro = buscar_hoja(dict_dfs, HOJA_REGISTRO_SEMANAS)
+    columnas = ['Semana', 'Desde', 'Hasta', 'Versión', 'Procesado el', 'Fuente']
+    if df_registro is None or 'Semana' not in df_registro.columns:
+        df_registro = pd.DataFrame(columns=columnas)
+    df_registro = df_registro[df_registro['Semana'].astype(str).str.strip() != etiqueta]
+    ahora = datetime.now(semanas.TZ_CHILE)
+    nueva = pd.DataFrame([{
+        'Semana': etiqueta,
+        'Desde': info_semana['lunes'].strftime('%d-%m-%Y'),
+        'Hasta': info_semana['domingo'].strftime('%d-%m-%Y'),
+        'Versión': version_actual + 1,
+        'Procesado el': ahora.strftime('%d-%m-%Y %H:%M'),
+        'Fuente': fuente,
+    }], columns=columnas)
+    df_registro = pd.concat([df_registro, nueva], ignore_index=True)
+    df_registro = df_registro.iloc[sorted(range(len(df_registro)),
+                                          key=lambda i: clave_orden(df_registro['Semana'].iloc[i]),
+                                          reverse=True)].reset_index(drop=True)
+    if nombre_real is not None:
+        del dict_dfs[nombre_real]
+    dict_dfs[HOJA_REGISTRO_SEMANAS] = df_registro
 
-            # Eliminamos duplicados
-            df_novedad = df_novedad.drop_duplicates(subset=['MatchKey'], keep='first')
 
-            # --- UNIÓN DEL HISTÓRICO CON LA NOVEDAD ---
-            df_actualizado = pd.merge(
-                df_hoja_historia,
-                df_novedad[['MatchKey', etiqueta_semana]],
-                on='MatchKey',
-                how='outer'
-            )
-
-            df_actualizado[etiqueta_semana] = df_actualizado[etiqueta_semana].fillna(0.0)
-
-            # --- GESTIÓN DE ATLETAS NUEVOS ---
-            mask_nuevos = df_actualizado[col_identidad_maestro].isna()
-            df_actualizado.loc[mask_nuevos, col_identidad_maestro] = df_actualizado.loc[mask_nuevos, 'MatchKey'].map(mapeo_nombres_nuevos)
-
-            for col_vieja in columnas_semanas_viejas:
-                df_actualizado[col_vieja] = df_actualizado[col_vieja].fillna(0.0)
-
-            # --- ORDENAMIENTO DE COLUMNAS DE SEMANAS ---
-            columnas_fijas = [c for c in df_actualizado.columns if not str(c).startswith('Sem')]
-            columnas_temporales = sorted([c for c in df_actualizado.columns if str(c).startswith('Sem')])
-            df_actualizado = df_actualizado[columnas_fijas + columnas_temporales]
-
-            # --- RECALCULO DE MÉTRICAS (TIEMPO ACUMULADO) ---
-            columnas_todas_semanas = [c for c in df_actualizado.columns if str(c).startswith('Sem')]
-
-            if tipo_dato == 'tiempo':
-                if 'Tiempo Acumulado' in df_actualizado.columns:
-                    df_actualizado['Tiempo Acumulado'] = df_actualizado[columnas_todas_semanas].sum(axis=1)
-
-                if 'Promedio' in df_actualizado.columns:
-                    df_actualizado['Promedio'] = df_actualizado[columnas_todas_semanas].mean(axis=1)
-            else:
-                # TPI/CV y métricas nuevas: promedio histórico redondeado a 2 decimales
-                if 'Promedio' in df_actualizado.columns:
-                    df_actualizado['Promedio'] = df_actualizado[columnas_todas_semanas].mean(axis=1).round(2)
-
-            # --- CONVERSIÓN VISUAL FINAL (DE MINUTOS A FORMATO HH:MM) ---
-            if tipo_dato == 'tiempo':
-                columnas_a_formatear = columnas_todas_semanas.copy()
-                if 'Tiempo Acumulado' in df_actualizado.columns: columnas_a_formatear.append('Tiempo Acumulado')
-                if 'Promedio' in df_actualizado.columns: columnas_a_formatear.append('Promedio')
-
-                for col_fmt in columnas_a_formatear:
-                    df_actualizado[col_fmt] = df_actualizado[col_fmt].apply(to_hhmm_display)
-
-            # Guardamos la pestaña actualizada
-            dict_dfs_actualizados[nombre_hoja_original] = df_actualizado.drop(columns=['MatchKey'], errors='ignore')
-
+# -----------------------------------------------------------------------------
+# 5.6 ACTUALIZACIÓN PRINCIPAL DEL MAESTRO
+# -----------------------------------------------------------------------------
+def ordenar_pestanas(dict_dfs):
+    """Hojas de trabajo en el orden del club, luego semanas (más reciente primero), luego el resto."""
+    claves_base, claves_semanas, claves_otras = [], [], []
+    for clave_real in dict_dfs.keys():
+        clave_limpia = clean_string(clave_real)
+        if es_columna_semana(clave_real):
+            claves_semanas.append(clave_real)
+        elif clave_limpia in ORDEN_JERARQUIA:
+            claves_base.append((ORDEN_JERARQUIA.index(clave_limpia), clave_real))
         else:
-            dict_dfs_actualizados[nombre_hoja_original] = dict_dfs_originales[nombre_hoja_original]
+            claves_otras.append(clave_real)
+    claves_base.sort(key=lambda x: x[0])
+    claves_semanas.sort(key=clave_orden, reverse=True)
+    # Las hojas internas (que empiezan con "_") van al final
+    claves_otras.sort(key=lambda k: str(k).startswith('_'))
+    orden = [c for _, c in claves_base] + claves_semanas + claves_otras
+    return {c: dict_dfs[c] for c in orden}
 
-    # --- INYECCIÓN DEL KPI DE ADHERENCIA EN EL EXCEL ---
+
+def recalcular_hojas_derivadas(dict_dfs, registro_fusiones, excluir_columna=None):
+    """
+    Normaliza todas las hojas históricas (tiempos, TPI, métricas), recalcula
+    promedios y posiciones, y reconstruye la hoja CV. Se usa tanto al
+    procesar una semana como al renombrar o borrar semanas del Maestro.
+    """
+    for nombre_hoja in list(dict_dfs.keys()):
+        clave = clean_string(nombre_hoja)
+        if clave in MAPEO_HOJAS_A_DATOS:
+            _, tipo_dato = MAPEO_HOJAS_A_DATOS[clave]
+            df_norm, col_id = normalizar_hoja_historica(
+                dict_dfs[nombre_hoja], tipo_dato, nombre_hoja, registro_fusiones, excluir_columna)
+            dict_dfs[nombre_hoja] = finalizar_hoja_historica(df_norm, tipo_dato, col_id)
+        elif es_columna_semana(nombre_hoja):
+            df_sem = dict_dfs[nombre_hoja].copy()
+            for col in COLUMNAS_TIEMPO_HOJA_SEMANAL:
+                if col in df_sem.columns:
+                    df_sem[col] = minutos_a_duracion(df_sem[col].apply(to_mins))
+            dict_dfs[nombre_hoja] = df_sem
+
+    reconstruir_hoja_cv(dict_dfs)
+    sistema = leer_hoja_sistema(dict_dfs)
+    sistema['cv_reconstruido'] = 'si'
+    escribir_hoja_sistema(dict_dfs, sistema)
+
+
+def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, info_semana, fuente='Excel manual', registro_fusiones=None):
+    """
+    Devuelve una copia del Maestro con la semana `info_semana['etiqueta']`
+    agregada o REEMPLAZADA (si ya existía). No modifica el diccionario original.
+    """
+    if registro_fusiones is None:
+        registro_fusiones = []
+    etiqueta_semana = info_semana['etiqueta']
+    dict_dfs = {nombre: df.copy() for nombre, df in dict_dfs_originales.items()}
+
+    # --- 0. Si la semana ya existe, se borra antes (corrección / nueva versión) ---
+    for nombre_hoja in list(dict_dfs.keys()):
+        if str(nombre_hoja).strip() == etiqueta_semana:
+            del dict_dfs[nombre_hoja]
+
+    # --- 1. Mover el TPI antiguo de la hoja CV a Histórico_TPI (una sola vez) ---
+    if buscar_hoja(dict_dfs, HOJA_TPI)[1] is None:
+        dict_dfs[HOJA_TPI] = pd.DataFrame({'Deportista': df_semana_actual['Deportista']})
+    migrar_tpi_desde_cv(dict_dfs, registro_fusiones)
+
+    # --- 2. Crear las hojas de métricas nuevas si esta semana trae esos datos ---
+    for nombre_hoja_bonito, columna_datos in HOJAS_METRICAS_NUEVAS:
+        if columna_datos not in df_semana_actual.columns:
+            continue
+        if buscar_hoja(dict_dfs, nombre_hoja_bonito)[1] is not None:
+            continue
+        dict_dfs[nombre_hoja_bonito] = pd.DataFrame({'Deportista': df_semana_actual['Deportista'], 'Promedio': 0.0})
+
+    # --- 3. Agregar la columna de la semana a cada hoja histórica ---
+    mapeo_nombres_nuevos = df_semana_actual.drop_duplicates('MatchKey').set_index('MatchKey')['Deportista'].to_dict()
+    for nombre_hoja in list(dict_dfs.keys()):
+        clave = clean_string(nombre_hoja)
+        if clave not in MAPEO_HOJAS_A_DATOS:
+            continue
+        columna_datos, tipo_dato = MAPEO_HOJAS_A_DATOS[clave]
+        if columna_datos not in df_semana_actual.columns:
+            continue
+
+        df_hist, col_id = normalizar_hoja_historica(
+            dict_dfs[nombre_hoja], tipo_dato, nombre_hoja, registro_fusiones, excluir_columna=etiqueta_semana)
+
+        df_novedad = df_semana_actual[['MatchKey', columna_datos]].drop_duplicates('MatchKey').copy()
+        if tipo_dato == 'tiempo':
+            df_novedad[etiqueta_semana] = pd.to_numeric(df_novedad[columna_datos], errors='coerce').fillna(0)
+        elif tipo_dato == 'porcentaje':
+            df_novedad[etiqueta_semana] = (pd.to_numeric(df_novedad[columna_datos], errors='coerce').fillna(0) / 100.0).round(2)
+        else:
+            df_novedad[etiqueta_semana] = pd.to_numeric(df_novedad[columna_datos], errors='coerce').fillna(0.0).round(2)
+
+        df_act = pd.merge(df_hist, df_novedad[['MatchKey', etiqueta_semana]], on='MatchKey', how='outer')
+        mask_nuevos = df_act[col_id].isna()
+        df_act.loc[mask_nuevos, col_id] = df_act.loc[mask_nuevos, 'MatchKey'].map(mapeo_nombres_nuevos)
+        for col in columnas_semana(df_act):
+            df_act[col] = df_act[col].fillna(0.0)
+
+        dict_dfs[nombre_hoja] = finalizar_hoja_historica(df_act, tipo_dato, col_id)
+
+    # --- 4. Hoja semanal, KPI de adherencia, récords y registro ---
     df_kpi_excel = df_semana_actual[['Deportista', 'TPI_Global', 'TPI_Natacion', 'TPI_Ciclismo', 'TPI_Trote', 'Es_Completo']].copy()
-    
     for col_tpi in ['TPI_Global', 'TPI_Natacion', 'TPI_Ciclismo', 'TPI_Trote']:
         df_kpi_excel[col_tpi] = df_kpi_excel[col_tpi].apply(lambda x: f"{x:.1f}%" if pd.notna(x) else "0.0%")
-        
     df_kpi_excel['Es_Completo'] = df_kpi_excel['Es_Completo'].apply(lambda x: "Sí" if x else "No")
-    
-    df_kpi_excel = df_kpi_excel.rename(columns={
+    dict_dfs['KPI_Adherencia_TPI'] = df_kpi_excel.rename(columns={
         'Deportista': 'Nombre del Deportista',
         'TPI_Global': 'Adherencia Global',
         'TPI_Natacion': 'Adherencia Natación',
         'TPI_Ciclismo': 'Adherencia Ciclismo',
         'TPI_Trote': 'Adherencia Trote',
-        'Es_Completo': f'Completó Plan ({etiqueta_semana})'
+        'Es_Completo': f'Triatleta Completo ({etiqueta_semana})',
     })
 
-    # --- NUEVA EXPANSIÓN: CREACIÓN DE LA HOJA CRUDA DE LA SEMANA ---
     df_hoja_semana = df_semana_actual[['Deportista', 'N_Mins_Real', 'B_Mins_Real', 'R_Mins_Real', 'T_Mins_Real']].copy()
     for col_tiempo in ['N_Mins_Real', 'B_Mins_Real', 'R_Mins_Real', 'T_Mins_Real']:
-        df_hoja_semana[col_tiempo] = df_hoja_semana[col_tiempo].apply(to_hhmm_display)
-        
-    df_hoja_semana = df_hoja_semana.rename(columns={
+        df_hoja_semana[col_tiempo] = minutos_a_duracion(df_hoja_semana[col_tiempo])
+    dict_dfs[etiqueta_semana] = df_hoja_semana.rename(columns={
         'Deportista': 'Nombre del Deportista',
         'N_Mins_Real': 'Natación',
         'B_Mins_Real': 'Bicicleta',
         'R_Mins_Real': 'Trote',
-        'T_Mins_Real': 'Tiempo Total'
+        'T_Mins_Real': 'Tiempo Total',
     })
 
-    # --- NUEVA EXPANSIÓN (Fase 3a): ACTUALIZACIÓN DE LA HOJA DE RÉCORDS ---
-    df_records_club = actualizar_hoja_records(dict_dfs_originales, df_semana_actual, etiqueta_semana)
+    df_records_club = actualizar_hoja_records(
+        dict_dfs_originales, df_semana_actual, etiqueta_semana, fecha_en_texto(info_semana['domingo']))
+    nombre_records, _ = buscar_hoja(dict_dfs, 'Records_Club')
+    if nombre_records is not None:
+        del dict_dfs[nombre_records]
     if not df_records_club.empty:
-        dict_dfs_actualizados['Records_Club'] = df_records_club
+        dict_dfs['Records_Club'] = df_records_club
 
-    # --- ORDENAMIENTO ESTRICTO DE PESTAÑAS FINALES (JERARQUÍA Y DESCENDENTE) ---
-    dict_final_ordenado = {}
-    
-    # Insertamos temporalmente las nuevas hojas para el escaneo
-    dict_dfs_actualizados['KPI_Adherencia_TPI'] = df_kpi_excel
-    dict_dfs_actualizados[etiqueta_semana] = df_hoja_semana
-    
-    # Jerarquía exacta solicitada
-    orden_jerarquia = [
-        'NUMEROS DE SEMANA', 'NUMERO DE SEMANA', 'SEMANAS', 'CALENDARIO',
-        'TIEMPO TOTAL',
-        'NATACION', 'NATACIÓN',
-        'BICICLETA', 'CICLISMO',
-        'TROTE', 'RUNNING',
-        'CV',
-        'HISTORICO_TPI', 'HISTÓRICO_TPI', 'HISTORICOTPI',
-        'KPI_ADHERENCIA_TPI',
-        'DISTANCIA_NATACION', 'DISTANCIA_CICLISMO', 'DISTANCIA_TROTE',
-        'SALIDA_MAS_LARGA_CICLISMO', 'SALIDA_MAS_LARGA_TROTE',
-        'VELOCIDAD_PROM_CICLISMO', 'VELOCIDAD_PROM_TROTE',
-        'VELOCIDAD_MAX_CICLISMO', 'VELOCIDAD_MAX_TROTE',
-        'DESNIVEL_CICLISMO', 'DESNIVEL_TROTE',
-        'RECORDS_CLUB',
-    ]
-    
-    claves_base_ordenadas = []
-    claves_semanas = []
-    claves_otras = []
-    
-    for clave_real in dict_dfs_actualizados.keys():
-        clave_limpia = clean_string(clave_real)
-        
-        # Aislar las hojas históricas de las semanas (Sem 08, Sem 07...)
-        if str(clave_real).strip().upper().startswith('SEM '):
-            claves_semanas.append(clave_real)
-        else:
-            if clave_limpia in orden_jerarquia:
-                claves_base_ordenadas.append((orden_jerarquia.index(clave_limpia), clave_real))
-            else:
-                claves_otras.append(clave_real)
-                
-    # Ordenar las bases por la jerarquía solicitada
-    claves_base_ordenadas.sort(key=lambda x: x[0])
-    
-    # Ordenar las semanas cronológicamente de forma descendente
-    claves_semanas.sort(reverse=True)
-    
-    # Ensamblar el Excel Final
-    for _, clave_real in claves_base_ordenadas:
-        dict_final_ordenado[clave_real] = dict_dfs_actualizados[clave_real]
-        
-    for clave_semana in claves_semanas:
-        dict_final_ordenado[clave_semana] = dict_dfs_actualizados[clave_semana]
-        
-    for clave_otra in claves_otras:
-        dict_final_ordenado[clave_otra] = dict_dfs_actualizados[clave_otra]
+    actualizar_registro_semanas(dict_dfs, info_semana, fuente)
 
-    return dict_final_ordenado
+    # --- 5. Hojas semanales antiguas a duraciones, CV real y orden de pestañas ---
+    for nombre_hoja in list(dict_dfs.keys()):
+        if es_columna_semana(nombre_hoja) and nombre_hoja != etiqueta_semana:
+            df_sem = dict_dfs[nombre_hoja].copy()
+            for col in COLUMNAS_TIEMPO_HOJA_SEMANAL:
+                if col in df_sem.columns:
+                    df_sem[col] = minutos_a_duracion(df_sem[col].apply(to_mins))
+            dict_dfs[nombre_hoja] = df_sem
+
+    reconstruir_hoja_cv(dict_dfs)
+    sistema = leer_hoja_sistema(dict_dfs)
+    sistema['cv_reconstruido'] = 'si'
+    escribir_hoja_sistema(dict_dfs, sistema)
+
+    return ordenar_pestanas(dict_dfs)
+
+
+# -----------------------------------------------------------------------------
+# 5.7 MANTENIMIENTO: RENOMBRAR O BORRAR UNA SEMANA DEL MAESTRO
+# -----------------------------------------------------------------------------
+def _renombrar_en_valores(df, columna, origen, destino):
+    if columna in df.columns:
+        df[columna] = df[columna].apply(lambda v: destino if str(v).strip() == origen else v)
+    return df
+
+
+def renombrar_semana_maestro(dict_dfs_originales, origen, destino):
+    """
+    Cambia la etiqueta de una semana en todo el Maestro (columnas, hoja
+    semanal, registro, récords y memoria de frases). Sirve para corregir
+    semanas que quedaron con un número equivocado.
+    """
+    origen, destino = origen.strip(), destino.strip()
+    if not es_columna_semana(origen) or not es_columna_semana(destino):
+        raise ValueError("Las etiquetas deben tener el formato 'Sem 50' o 'Sem 01-2027'.")
+    if not semana_existe_en_maestro(dict_dfs_originales, origen):
+        raise ValueError(f"'{origen}' no existe en el Maestro.")
+    if semana_existe_en_maestro(dict_dfs_originales, destino):
+        raise ValueError(f"'{destino}' ya existe en el Maestro. Bórrala o renómbrala primero.")
+
+    dict_dfs = {}
+    for nombre_hoja, df in dict_dfs_originales.items():
+        df = df.copy()
+        nuevas_columnas = {}
+        for c in df.columns:
+            texto = str(c).strip()
+            if texto == origen:
+                nuevas_columnas[c] = destino
+            elif texto.endswith(f"({origen})"):
+                nuevas_columnas[c] = texto.replace(f"({origen})", f"({destino})")
+        df = df.rename(columns=nuevas_columnas)
+        for col in ('Semana', 'Semana_Record', 'Semana_Anterior'):
+            df = _renombrar_en_valores(df, col, origen, destino)
+        nombre_final = destino if str(nombre_hoja).strip() == origen else nombre_hoja
+        dict_dfs[nombre_final] = df
+
+    registro = []
+    recalcular_hojas_derivadas(dict_dfs, registro)
+    return ordenar_pestanas(dict_dfs)
+
+
+def borrar_semana_maestro(dict_dfs_originales, etiqueta):
+    """
+    Elimina una semana de todo el Maestro (columnas, hoja semanal, registro y
+    memoria de frases) y recalcula promedios y CV. Los récords que se
+    lograron esa semana vuelven a la marca anterior, si existe.
+    """
+    etiqueta = etiqueta.strip()
+    if not semana_existe_en_maestro(dict_dfs_originales, etiqueta):
+        raise ValueError(f"'{etiqueta}' no existe en el Maestro.")
+
+    dict_dfs = {}
+    for nombre_hoja, df in dict_dfs_originales.items():
+        if str(nombre_hoja).strip() == etiqueta:
+            continue
+        df = df.copy()
+        df = df.drop(columns=[c for c in df.columns
+                              if str(c).strip() == etiqueta or str(c).strip().endswith(f"({etiqueta})")])
+        if clean_string(nombre_hoja) in (clean_string(HOJA_REGISTRO_SEMANAS), clean_string(HOJA_MEMORIA_FRASES)) and 'Semana' in df.columns:
+            df = df[df['Semana'].astype(str).str.strip() != etiqueta]
+        dict_dfs[nombre_hoja] = df
+
+    nombre_records, df_records = buscar_hoja(dict_dfs, 'Records_Club')
+    if df_records is not None and 'Semana_Record' in df_records.columns:
+        filas = []
+        for _, fila in df_records.iterrows():
+            fila = fila.copy()
+            if str(fila.get('Semana_Record')).strip() == etiqueta:
+                if _valor_o_none(fila.get('Valor_Anterior')) is None:
+                    continue
+                for actual, anterior in (('Récord', 'Récord_Anterior'), ('Valor_Numerico', 'Valor_Anterior'),
+                                         ('Deportista', 'Deportista_Anterior'), ('Fecha', 'Fecha_Anterior'),
+                                         ('Semana_Record', 'Semana_Anterior')):
+                    fila[actual] = fila.get(anterior)
+                    fila[anterior] = None
+            filas.append(fila)
+        dict_dfs[nombre_records] = pd.DataFrame(filas, columns=df_records.columns)
+
+    registro = []
+    recalcular_hojas_derivadas(dict_dfs, registro)
+    return ordenar_pestanas(dict_dfs)
+
+
+# -----------------------------------------------------------------------------
+# 5.8 ESCRITURA DEL MAESTRO A EXCEL
+# -----------------------------------------------------------------------------
+def escribir_maestro_excel(dict_dfs):
+    """
+    Escribe el Maestro a un archivo Excel en memoria. Las columnas de tiempo
+    se guardan como duraciones reales ([h]:mm), que Excel puede sumar,
+    promediar y graficar. Las hojas internas ("_...") quedan ocultas.
+    """
+    buffer_excel = io.BytesIO()
+    with pd.ExcelWriter(buffer_excel, engine='xlsxwriter') as writer:
+        formato_duracion = writer.book.add_format({'num_format': '[h]:mm'})
+        hojas_ocultas = []
+        for nombre_hoja, df_hoja in dict_dfs.items():
+            df_salida = df_hoja.copy()
+            columnas_duracion = []
+            for idx, col in enumerate(df_salida.columns):
+                if pd.api.types.is_timedelta64_dtype(df_salida[col]):
+                    df_salida[col] = df_salida[col].dt.total_seconds() / 86400.0
+                    columnas_duracion.append(idx)
+            df_salida.to_excel(writer, sheet_name=str(nombre_hoja)[:31], index=False)
+            hoja = writer.sheets[str(nombre_hoja)[:31]]
+            for idx in columnas_duracion:
+                hoja.set_column(idx, idx, 11, formato_duracion)
+            if str(nombre_hoja).startswith('_'):
+                hojas_ocultas.append(hoja)
+        for hoja in hojas_ocultas:
+            if len(dict_dfs) > len(hojas_ocultas):
+                hoja.hide()
+    buffer_excel.seek(0)
+    return buffer_excel
 
 # =============================================================================
 # FIN DE SECCIÓN 5
@@ -1498,188 +2032,269 @@ def generar_grafico_distribucion(mins_natacion, mins_ciclismo, mins_trote):
     buf.seek(0)
     return buf
 
-def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado, etiqueta_semana):
+def totales_semana_anterior(dict_maestro_original, etiqueta_semana):
+    """
+    Totales del club en la semana inmediatamente anterior a la reportada,
+    leídos del Maestro original: minutos por disciplina y triatletas completos.
+    Devuelve None si no hay una semana anterior.
+    """
+    _, df_total = buscar_hoja(dict_maestro_original, 'TIEMPO TOTAL')
+    if df_total is None:
+        return None
+    anteriores = [c for c in columnas_semana(df_total, excluir=etiqueta_semana)
+                  if clave_orden(c) < clave_orden(etiqueta_semana)]
+    if not anteriores:
+        return None
+    semana_prev = anteriores[-1]
 
-    # Reinicia la memoria de frases por atleta al comenzar un reporte nuevo,
-    # para que la protección contra repetición no arrastre estado de una
-    # ejecución anterior (ej. una corrida de pruebas previa).
-    reiniciar_historial_frases()
+    minutos = {}
+    por_atleta = {}
+    for disciplina in ('NATACION', 'BICICLETA', 'TROTE'):
+        _, df = buscar_hoja(dict_maestro_original, disciplina)
+        if df is None or semana_prev not in df.columns:
+            return None
+        col_id = columna_identidad(df)
+        valores = df[semana_prev].apply(to_mins)
+        minutos[disciplina] = int(valores.sum())
+        for nombre, valor in zip(df[col_id], valores):
+            llave = clean_string(nombre)
+            if llave in LLAVES_BASURA:
+                continue
+            por_atleta.setdefault(llave, {})[disciplina] = max(valor, por_atleta.get(llave, {}).get(disciplina, 0))
+    completos = sum(1 for d in por_atleta.values() if all(d.get(x, 0) > 0 for x in ('NATACION', 'BICICLETA', 'TROTE')))
+    return {
+        'semana': semana_prev,
+        'N': minutos['NATACION'], 'B': minutos['BICICLETA'], 'R': minutos['TROTE'],
+        'T': minutos['NATACION'] + minutos['BICICLETA'] + minutos['TROTE'],
+        'completos': completos,
+    }
+
+
+def generar_insights_semana(df_semana, dict_maestro_original, etiqueta_semana, fn_media_historica):
+    """
+    Arma los "Insights Estratégicos" del reporte grupal con los datos reales
+    de la semana. Cada insight usa un banco de frases con memoria, para que
+    el texto no se repita semana a semana. Devuelve [(titulo, texto), ...].
+    """
+    def frase(clave, **valores):
+        titulo, pool = FRASES_INSIGHTS[clave]
+        texto = obtener_frase_base(clave, pool, atleta=None)
+        for nombre, valor in valores.items():
+            texto = texto.replace('{' + nombre + '}', str(valor))
+        return titulo, texto
+
+    def pct(parte, total):
+        return f"{(100.0 * parte / total):.0f}%" if total else "0%"
+
+    def variacion(actual, anterior):
+        return (actual - anterior) / anterior if anterior else None
+
+    insights = []
+    df_activos = df_semana[df_semana['T_Mins_Real'] > 0]
+    if df_activos.empty:
+        return [("Semana sin registros", "No hubo actividad registrada en el club esta semana.")]
+
+    mins_n = int(df_activos['N_Mins_Real'].sum())
+    mins_b = int(df_activos['B_Mins_Real'].sum())
+    mins_r = int(df_activos['R_Mins_Real'].sum())
+    mins_t = mins_n + mins_b + mins_r
+    pcts = {'pct_n': pct(mins_n, mins_t), 'pct_b': pct(mins_b, mins_t), 'pct_r': pct(mins_r, mins_t)}
+
+    # 1. Distribución por disciplina
+    if mins_t and mins_b / mins_t >= 0.55:
+        insights.append(frase('insight_bici_dominante', **pcts))
+    else:
+        insights.append(frase('insight_distribucion', **pcts))
+
+    # 2. Volumen del club vs semana anterior
+    previa = totales_semana_anterior(dict_maestro_original, etiqueta_semana)
+    horas_txt = to_hhmm_display(mins_t)
+    if previa is not None and previa['T'] > 0:
+        var_total = variacion(mins_t, previa['T'])
+        if var_total > 0.10:
+            insights.append(frase('insight_volumen_sube', horas=horas_txt, var_pct=f"{var_total * 100:.0f}%"))
+        elif var_total < -0.10:
+            insights.append(frase('insight_volumen_baja', horas=horas_txt, var_pct=f"{abs(var_total) * 100:.0f}%"))
+        else:
+            insights.append(frase('insight_volumen_estable', horas=horas_txt))
+
+        # 3. Disciplina con mayor alza
+        nombres_disc = {'N': 'La natación', 'B': 'El ciclismo', 'R': 'El trote'}
+        actuales = {'N': mins_n, 'B': mins_b, 'R': mins_r}
+        alzas = {k: variacion(actuales[k], previa[k]) for k in actuales if previa[k] > 0}
+        if alzas:
+            mejor = max(alzas, key=alzas.get)
+            if alzas[mejor] > 0.10:
+                insights.append(frase('insight_disciplina_alza', disciplina=nombres_disc[mejor],
+                                      var_pct=f"{alzas[mejor] * 100:.0f}%"))
+
+    # 4. Líder del top 3 sin alguna disciplina, o deuda de natación
+    top3 = df_activos.sort_values('T_Mins_Real', ascending=False).head(3)
+    lider_incompleto = None
+    for _, fila in top3.iterrows():
+        _, faltantes = clasificar_contexto_disciplinas(fila['N_Mins_Real'], fila['B_Mins_Real'], fila['R_Mins_Real'])
+        if faltantes:
+            lider_incompleto = (fila['Deportista'], ' y '.join(faltantes))
+            break
+    if lider_incompleto:
+        insights.append(frase('insight_lider_incompleto', atleta=lider_incompleto[0], faltantes=lider_incompleto[1]))
+    else:
+        sin_natacion = int((df_activos['N_Mins_Real'] == 0).sum())
+        if sin_natacion > 0:
+            insights.append(frase('insight_sin_natacion', n=sin_natacion))
+
+    # 5. Mayor salto personal respecto a la propia media histórica
+    mejor_salto = None
+    for _, fila in df_activos.iterrows():
+        media = fn_media_historica(fila['MatchKey'], 'TIEMPO TOTAL')
+        if media is None:
+            continue
+        salto = fila['T_Mins_Real'] - media
+        if salto > 0 and (mejor_salto is None or salto > mejor_salto[1]):
+            mejor_salto = (fila['Deportista'], salto)
+    if mejor_salto is not None and mejor_salto[1] >= 60:
+        insights.append(frase('insight_salto_personal', atleta=mejor_salto[0], diff=to_hhmm_display(mejor_salto[1])))
+
+    # 6. Triatletas completos vs semana anterior
+    n_completos = int(df_activos['Es_Completo'].sum())
+    if previa is not None:
+        insights.append(frase('insight_completos', n=n_completos, n_prev=previa['completos']))
+
+    return insights
+
+
+def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado, info_semana, dict_maestro_original):
+    """
+    Genera los tres entregables (Excel Maestro, Word grupal y ZIP de fichas).
+
+    - dict_maestro_actualizado: Maestro con la semana ya incorporada (se usa
+      para récords y rachas).
+    - dict_maestro_original: Maestro tal como estaba ANTES de esta semana.
+      Las medias históricas se calculan desde aquí, sin la semana que se está
+      reportando y solo con las semanas en que el atleta entrenó.
+    """
+    etiqueta_semana = info_semana['etiqueta']
+    dict_maestro_actualizado = dict(dict_maestro_actualizado)
+
+    # Memoria de frases: no repetir lo que cada atleta recibió las últimas semanas.
+    _, df_memoria_anterior = buscar_hoja(dict_maestro_original, HOJA_MEMORIA_FRASES)
+    reiniciar_historial_frases(df_memoria_anterior, etiqueta_semana)
 
     # =========================================================================
     # FASE 2: PRE-CÁLCULOS MATEMÁTICOS PARA ANÁLISIS COMPARATIVO
     # =========================================================================
+    # Promedios del equipo: solo atletas con actividad esta semana.
+    df_activos_semana = df_semanal_procesado[df_semanal_procesado['T_Mins_Real'] > 0]
+    if df_activos_semana.empty:
+        df_activos_semana = df_semanal_procesado
     promedio_equipo = {
-        'Total': df_semanal_procesado['T_Mins_Real'].mean(),
-        'Natacion': df_semanal_procesado['N_Mins_Real'].mean(),
-        'Ciclismo': df_semanal_procesado['B_Mins_Real'].mean(),
-        'Trote': df_semanal_procesado['R_Mins_Real'].mean()
+        'Total': df_activos_semana['T_Mins_Real'].mean(),
+        'Natacion': df_activos_semana['N_Mins_Real'].mean(),
+        'Ciclismo': df_activos_semana['B_Mins_Real'].mean(),
+        'Trote': df_activos_semana['R_Mins_Real'].mean()
     }
 
-    # NUEVO (Fase 3c): promedios de equipo para las métricas nuevas — solo se
-    # calculan si esta semana trae esos datos (modo automático).
+    # Promedios de equipo para las métricas nuevas (modo automático): solo
+    # entre quienes registraron el dato.
     for clave_equipo, columna_equipo in [
         ('VelPromCiclismo', 'B_Vel_Prom_Kmh'), ('DesnivelCiclismo', 'B_Desnivel_M'),
         ('VelPromTrote', 'R_Vel_Prom_Kmh'), ('DesnivelTrote', 'R_Desnivel_M'),
     ]:
         if columna_equipo in df_semanal_procesado.columns:
-            promedio_equipo[clave_equipo] = df_semanal_procesado[columna_equipo].mean()
+            serie = pd.to_numeric(df_semanal_procesado[columna_equipo], errors='coerce')
+            promedio_equipo[clave_equipo] = serie[serie > 0].mean()
+
+    def valores_historicos(deportista_matchkey, hoja_maestro, convertir):
+        """
+        Valores de las semanas ANTERIORES del atleta en una hoja del Maestro
+        original (sin la semana que se reporta ni las posteriores). Si el
+        atleta tiene filas duplicadas, se toma el mayor valor de cada semana.
+        """
+        _, df_hoja = buscar_hoja(dict_maestro_original, hoja_maestro)
+        if df_hoja is None or df_hoja.empty:
+            return []
+        col_id = columna_identidad(df_hoja)
+        filas = df_hoja[df_hoja[col_id].apply(clean_string) == deportista_matchkey]
+        if filas.empty:
+            return []
+        valores = []
+        for col in columnas_semana(df_hoja, excluir=etiqueta_semana):
+            if clave_orden(col) >= clave_orden(etiqueta_semana):
+                continue  # solo semanas anteriores a la que se reporta
+            valores.append(max(convertir(v) for v in filas[col]))
+        return valores
+
+    def a_numero(valor):
+        numero = pd.to_numeric(valor, errors='coerce')
+        return 0.0 if pd.isna(numero) else float(numero)
+
+    def obtener_media_historica(deportista_matchkey, hoja_maestro):
+        """Media de minutos en las semanas anteriores con actividad. None si no hay ninguna."""
+        activos = [v for v in valores_historicos(deportista_matchkey, hoja_maestro, to_mins) if v > 0]
+        return (sum(activos) / len(activos)) if activos else None
 
     def obtener_media_historica_numerica(deportista_matchkey, hoja_maestro):
-        """Igual que obtener_media_historica, pero para métricas numéricas
-        nuevas (km, km/h, m) que NO deben pasar por to_mins()."""
-        df_hoja = None
-        hoja_limpia = clean_string(hoja_maestro)
-        for key_real in dict_maestro_actualizado.keys():
-            if clean_string(key_real) == hoja_limpia:
-                df_hoja = dict_maestro_actualizado[key_real]
-                break
-        if df_hoja is None or df_hoja.empty or 'Promedio' not in df_hoja.columns:
-            return 0.0
-        col_identidad_maestro = 'Nombre' if 'Nombre' in df_hoja.columns else \
-                               ('Deportista' if 'Deportista' in df_hoja.columns else df_hoja.columns[0])
-        mask_atleta = df_hoja[col_identidad_maestro].apply(clean_string) == deportista_matchkey
-        fila_atleta = df_hoja[mask_atleta]
-        if not fila_atleta.empty:
-            valor = pd.to_numeric(fila_atleta['Promedio'].values[0], errors='coerce')
-            return float(valor) if pd.notna(valor) else 0.0
-        return 0.0
+        """Igual que obtener_media_historica, pero para km, km/h o metros."""
+        activos = [v for v in valores_historicos(deportista_matchkey, hoja_maestro, a_numero) if v > 0]
+        return (sum(activos) / len(activos)) if activos else None
+
+    def texto_vs_historia(diff_hist, formatear_fn):
+        if diff_hist is None:
+            return "Vs Tu Media Histórica: es tu primera semana con registro, aún no hay con qué comparar."
+        txt_hist = "MÁS" if diff_hist >= 0 else "MENOS"
+        return f"Vs Tu Media Histórica: {formatear_fn(abs(diff_hist))} {txt_hist}."
 
     def redactar_comparacion_numerica(valor_real, valor_equipo, valor_historico, formatear_fn):
-        diff_equipo = valor_real - valor_equipo
+        diff_equipo = valor_real - (valor_equipo if pd.notna(valor_equipo) else 0)
         txt_equipo = "MÁS" if diff_equipo >= 0 else "MENOS"
-        diff_hist = valor_real - valor_historico
-        txt_hist = "MÁS" if diff_hist >= 0 else "MENOS"
+        diff_hist = None if valor_historico is None else valor_real - valor_historico
         return (f"Rendiste {formatear_fn(abs(diff_equipo))} {txt_equipo} que el promedio del equipo. "
-                f"Vs Tu Media Histórica: {formatear_fn(abs(diff_hist))} {txt_hist}.")
+                f"{texto_vs_historia(diff_hist, formatear_fn)}")
 
     def calcular_racha_completo(matchkey):
         """Cuenta cuántas semanas consecutivas (incluida esta) el atleta fue
         Triatleta Completo, revisando el historial de las 3 hojas de tiempo."""
         def obtener_serie_semanas(hoja_nombre):
-            df_hoja = None
-            hoja_limpia = clean_string(hoja_nombre)
-            sinonimos_bici = ['BICICLETA', 'CICLISMO']
-            sinonimos_trote = ['TROTE', 'RUNNING']
-            for key_real in dict_maestro_actualizado.keys():
-                key_limpia = clean_string(key_real)
-                if key_limpia == hoja_limpia:
-                    df_hoja = dict_maestro_actualizado[key_real]
-                    break
-                elif hoja_limpia in sinonimos_bici and key_limpia in sinonimos_bici:
-                    df_hoja = dict_maestro_actualizado[key_real]
-                    break
-                elif hoja_limpia in sinonimos_trote and key_limpia in sinonimos_trote:
-                    df_hoja = dict_maestro_actualizado[key_real]
-                    break
+            _, df_hoja = buscar_hoja(dict_maestro_actualizado, hoja_nombre)
             if df_hoja is None or df_hoja.empty:
                 return {}
-            col_identidad = 'Nombre' if 'Nombre' in df_hoja.columns else \
-                           ('Deportista' if 'Deportista' in df_hoja.columns else df_hoja.columns[0])
-            mask = df_hoja[col_identidad].apply(clean_string) == matchkey
-            fila = df_hoja[mask]
+            col_identidad = columna_identidad(df_hoja)
+            fila = df_hoja[df_hoja[col_identidad].apply(clean_string) == matchkey]
             if fila.empty:
                 return {}
             fila = fila.iloc[0]
-            columnas_semana = [c for c in df_hoja.columns if str(c).strip().upper().startswith('SEM ')]
-            return {c: to_mins(fila[c]) for c in columnas_semana}
+            return {c: to_mins(fila[c]) for c in columnas_semana(df_hoja)}
 
         semanas_nat = obtener_serie_semanas('NATACION')
         semanas_bici = obtener_serie_semanas('BICICLETA')
         semanas_trote = obtener_serie_semanas('TROTE')
 
         columnas_comunes = set(semanas_nat) & set(semanas_bici) & set(semanas_trote)
-        if not columnas_comunes:
-            return 0
-
-        def numero_semana(col):
-            coincidencia = re.search(r'(\d+)', str(col))
-            return int(coincidencia.group(1)) if coincidencia else -1
-
-        columnas_ordenadas = sorted(columnas_comunes, key=numero_semana, reverse=True)
-
         racha = 0
-        for col in columnas_ordenadas:
+        columnas_hasta_hoy = [c for c in columnas_comunes if clave_orden(c) <= clave_orden(etiqueta_semana)]
+        for col in sorted(columnas_hasta_hoy, key=clave_orden, reverse=True):
             if semanas_nat.get(col, 0) > 0 and semanas_bici.get(col, 0) > 0 and semanas_trote.get(col, 0) > 0:
                 racha += 1
             else:
                 break
         return racha
 
-    def obtener_media_historica(deportista_matchkey, hoja_maestro):
-        # 1. Búsqueda dinámica de la hoja para superar diferencias de mayúsculas/tildes y sinónimos
-        df_hoja = None
-        hoja_limpia = clean_string(hoja_maestro)
-        
-        # Diccionario visual de sinónimos para asegurar cruce exacto
-        sinonimos_bici = ['BICICLETA', 'CICLISMO']
-        sinonimos_trote = ['TROTE', 'RUNNING']
-        
-        for key_real in dict_maestro_actualizado.keys():
-            key_limpia = clean_string(key_real)
-            
-            if key_limpia == hoja_limpia:
-                df_hoja = dict_maestro_actualizado[key_real]
-                break
-            elif hoja_limpia in sinonimos_bici and key_limpia in sinonimos_bici:
-                df_hoja = dict_maestro_actualizado[key_real]
-                break
-            elif hoja_limpia in sinonimos_trote and key_limpia in sinonimos_trote:
-                df_hoja = dict_maestro_actualizado[key_real]
-                break
-                
-        if df_hoja is None or df_hoja.empty:
-            return 0
-            
-        if 'Promedio' not in df_hoja.columns:
-            return 0
-            
-        # 2. Identificación flexible de la columna de identidad (MatchKey ya no existe aquí)
-        col_identidad_maestro = 'Nombre' if 'Nombre' in df_hoja.columns else \
-                               ('Deportista' if 'Deportista' in df_hoja.columns else df_hoja.columns[0])
-                               
-        # 3. Búsqueda del atleta homologando la identidad en tiempo de ejecución
-        mask_atleta = df_hoja[col_identidad_maestro].apply(clean_string) == deportista_matchkey
-        fila_atleta = df_hoja[mask_atleta]
-        
-        if not fila_atleta.empty:
-            return to_mins(fila_atleta['Promedio'].values[0])
-        return 0
-
     def redactar_comparacion(minutos_reales, minutos_equipo, minutos_historicos):
         diff_equipo = minutos_reales - minutos_equipo
-        if diff_equipo >= 0:
-            txt_equipo = "MÁS"
-        else:
-            txt_equipo = "MENOS"
-            
+        txt_equipo = "MÁS" if diff_equipo >= 0 else "MENOS"
         val_equipo = to_hhmm_display(abs(diff_equipo))
-        
-        diff_hist = minutos_reales - minutos_historicos
-        if diff_hist >= 0:
-            txt_hist = "MÁS"
-        else:
-            txt_hist = "MENOS"
-            
-        val_hist = to_hhmm_display(abs(diff_hist))
-        
-        texto_final = f"Rendiste {val_equipo} {txt_equipo} que el promedio del equipo. Vs Tu Media Histórica: {val_hist} {txt_hist}."
-        return texto_final
+        diff_hist = None if minutos_historicos is None else minutos_reales - minutos_historicos
+        return (f"Rendiste {val_equipo} {txt_equipo} que el promedio del equipo. "
+                f"{texto_vs_historia(diff_hist, to_hhmm_display)}")
 
-    # -------------------------------------------------------------------------
-    # NUEVO: HELPER PARA CALCULAR DIFF_HIST POR DISCIPLINA ESPECÍFICA
-    # -------------------------------------------------------------------------
     def calcular_diff_hist(fila, matchkey, hoja_maestro, col_real):
         """
-        Calcula la diferencia en minutos entre el valor real de esta semana
-        y la media histórica del atleta para una disciplina específica.
-        Devuelve None si no hay historial previo (primer registro real).
+        Diferencia en minutos entre esta semana y la media histórica del
+        atleta en la disciplina. None si es su primera semana con registro.
         """
         promedio_mins = obtener_media_historica(matchkey, hoja_maestro)
-
-        # Si el promedio histórico es 0, consideramos que es primer registro
-        if promedio_mins == 0:
+        if promedio_mins is None:
             return None
-
         return fila[col_real] - promedio_mins
 
     # -------------------------------------------------------------------------
@@ -1780,14 +2395,10 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         agregar_nota_record(nombre_metrica_record)
 
     # =========================================================================
-    # 6.1: GENERACIÓN DEL EXCEL MAESTRO ACTUALIZADO
+    # 6.1: EL EXCEL MAESTRO SE ESCRIBE AL FINAL (sección 6.4), para incluir
+    # la memoria de frases que usaron el Word y las fichas.
     # =========================================================================
-    buffer_excel = io.BytesIO()
-    with pd.ExcelWriter(buffer_excel, engine='xlsxwriter') as writer:
-        for nombre_hoja, df_hoja in dict_maestro_actualizado.items():
-            df_hoja.to_excel(writer, sheet_name=nombre_hoja, index=False)
-    buffer_excel.seek(0)
-    
+
     # =========================================================================
     # 6.2: GENERACIÓN DEL REPORTE GRUPAL DEL CLUB (WORD AVANZADO)
     # =========================================================================
@@ -1810,9 +2421,12 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     # ------------------------------------------------------------------
 
     num_semana = str(etiqueta_semana).replace('Sem ', '')
+    medallas = {1: "🥇", 2: "🥈", 3: "🥉"}
     
     # --- PÁGINA 1: PORTADA, INTRODUCCIÓN Y DATOS GENERALES ---
     doc_grupal.add_heading(f"Reporte Semanal Club Tym Triatlón \nSemana {num_semana}", 0)
+    p_rango = doc_grupal.add_paragraph()
+    p_rango.add_run(f"Semana del {semanas.texto_rango(info_semana)}").italic = True
     doc_grupal.add_paragraph("") 
     
     doc_grupal.add_heading("1. Introducción General", level=1)
@@ -1909,7 +2523,8 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         diff = calcular_diff_hist(fila, mk, 'TIEMPO TOTAL', 'T_Mins_Real')
         comentario = generar_comentario(fila, 'Completos', pos,
                                         diff_hist_mins=diff, destino='grupal')
-        doc_grupal.add_paragraph(f"🏅 {comentario}")
+        icono = "🏆" if pos == 1 else "🏅"
+        doc_grupal.add_paragraph(f"{icono} {comentario}")
         
     doc_grupal.add_page_break() 
 
@@ -1926,7 +2541,8 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         return True
 
     df_elegibles_tpi = df_semanal_procesado[df_semanal_procesado.apply(es_elegible_para_podio_tpi, axis=1)]
-    df_ranking_tpi = df_elegibles_tpi.sort_values(by='TPI_Global', ascending=False).head(10)
+    # Desempate: con TPI igual (ej. varios en el tope de 115%), primero quien entrenó más tiempo.
+    df_ranking_tpi = df_elegibles_tpi.sort_values(by=['TPI_Global', 'T_Mins_Real'], ascending=[False, False]).head(10)
 
     tabla_tpi = doc_grupal.add_table(rows=1, cols=3)
     tabla_tpi.style = 'Light Grid Accent 1'
@@ -1946,7 +2562,6 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     doc_grupal.add_paragraph("")
 
     doc_grupal.add_heading("Comentarios del Podio (Adherencia):", level=2)
-    medallas = {1: "🥇", 2: "🥈", 3: "🥉"}
     # PUNTO 4: diff_hist del tiempo total, destino grupal
     for pos, (_, fila) in enumerate(df_ranking_tpi.head(3).iterrows(), 1):
         mk = fila['MatchKey']
@@ -1956,7 +2571,16 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         doc_grupal.add_paragraph(f"{medallas.get(pos, '')} {comentario}")
 
     doc_grupal.add_paragraph("")
-    agregar_nota_record('TPI Global')
+    # El TPI tiene tope de 115%: en vez de un "récord", se informa cuántos llegaron al tope.
+    n_tope_tpi = int((df_semanal_procesado['TPI_Global'] >= 115 - 1e-9).sum())
+    if n_tope_tpi > 0:
+        p_tope = doc_grupal.add_paragraph()
+        texto_tope = (f"🏆 {n_tope_tpi} atleta{'s' if n_tope_tpi != 1 else ''} alcanz"
+                      f"{'aron' if n_tope_tpi != 1 else 'ó'} el máximo de adherencia (115%) esta semana.")
+        run_tope = p_tope.add_run(texto_tope)
+        run_tope.bold = True
+        run_tope.font.color.rgb = RGBColor(184, 134, 11)
+        doc_grupal.add_paragraph("")
     doc_grupal.add_page_break()
 
     # --- PÁGINA 4: TOP 10 TIEMPO TOTAL (independiente, no pertenece a una disciplina) ---
@@ -2058,19 +2682,11 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     doc_grupal.add_heading("💡 9. Insights Estratégicos", level=1)
     doc_grupal.add_paragraph("") 
     
-    p_ins = doc_grupal.add_paragraph()
-    run_ins_1 = p_ins.add_run("Bici-dependencia Crónica: ")
-    run_ins_1.bold = True
-    p_ins.add_run("El ciclismo sigue siendo el \"hijo favorito\". Representa la mayor parte del tiempo total del club. Básicamente, si le quitamos las bicicletas a este equipo, el reporte semanal cabría en una servilleta.\n")
-    
-    run_ins_2 = p_ins.add_run("El \"Efecto Claudio\": ")
-    run_ins_2.bold = True
-    p_ins.add_run("Una lección magistral de cómo liderar el ciclismo y aun así bajar en el ranking general por el \"pequeño\" detalle de no tocar el agua. Recordatorio amistoso: el Triatlón, por definición, incluye nadar.\n")
-    
-    run_ins_3 = p_ins.add_run("Resiliencia en el Asfalto: ")
-    run_ins_3.bold = True
-    p_ins.add_run("Mientras el volumen general bajaba, el trote sacó la cara con registros notables de carrera a pie. Parece que algunos sí desayunaron ganas de correr.\n")
-    
+    for titulo_insight, texto_insight in generar_insights_semana(df_semanal_procesado, dict_maestro_original, etiqueta_semana, obtener_media_historica):
+        p_ins = doc_grupal.add_paragraph()
+        p_ins.add_run(f"{titulo_insight}: ").bold = True
+        p_ins.add_run(texto_insight)
+
     doc_grupal.add_paragraph("") 
     
     doc_grupal.add_heading("10. Conclusiones Generales", level=1)
@@ -2122,8 +2738,8 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
                 
                 doc_i.add_heading(f"Análisis de Rendimiento Personal: {row_atleta['Deportista']}", 0)
                 
-                p_sub = doc_i.add_paragraph(f"Semana de Entrenamiento: {num_semana}")
-                p_sub.bold = True
+                p_sub = doc_i.add_paragraph()
+                p_sub.add_run(f"Semana de Entrenamiento: {num_semana} ({semanas.texto_rango(info_semana)})").bold = True
                 doc_i.add_paragraph("") 
                 
                 # --- BLOQUE 1: VELOCÍMETRO DE ADHERENCIA (TPI) ---
@@ -2305,11 +2921,22 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
                 archivo_zip.writestr(nombre_archivo, buffer_word_individual.getvalue())
 
     buffer_zip_fichas.seek(0)
-    
+
+    # =========================================================================
+    # 6.4: EXCEL MAESTRO (incluye la memoria de frases de este reporte)
+    # =========================================================================
+    nombre_memoria, _ = buscar_hoja(dict_maestro_actualizado, HOJA_MEMORIA_FRASES)
+    if nombre_memoria is not None:
+        del dict_maestro_actualizado[nombre_memoria]
+    dict_maestro_actualizado[HOJA_MEMORIA_FRASES] = construir_memoria_frases(df_memoria_anterior, etiqueta_semana)
+    dict_maestro_actualizado = ordenar_pestanas(dict_maestro_actualizado)
+    buffer_excel = escribir_maestro_excel(dict_maestro_actualizado)
+
     return {
         'excel_maestro': buffer_excel,
         'word_grupal': buffer_word_grupal,
-        'zip_fichas': buffer_zip_fichas
+        'zip_fichas': buffer_zip_fichas,
+        'dict_maestro_final': dict_maestro_actualizado,
     }
 
 # =============================================================================
@@ -2330,12 +2957,15 @@ st.set_page_config(
     layout="wide"
 )
 
+# Semana a procesar: siempre la semana vencida (no se elige).
+INFO_SEMANA = semanas.semana_vencida()
+
 # --- Cabecera Principal (Logos y Título) ---
 col_izq, col_centro, col_der = st.columns([1, 6, 1])
 
 with col_izq:
     try:
-        st.image("logo_metrikm.png", use_container_width=True)
+        st.image("logo_metrikm.png", width="stretch")
     except:
         st.info("🖼️ Metri KM")
 
@@ -2345,7 +2975,7 @@ with col_centro:
 
 with col_der:
     try:
-        st.image("Tym Logo.jpg", use_container_width=True)
+        st.image("Tym Logo.jpg", width="stretch")
     except:
         st.info("🖼️ TYM")
 
@@ -2353,10 +2983,16 @@ with col_der:
 with st.sidebar:
     # Logo superior en el menú de controles
     try:
-        st.image("logo_metrikm.png", use_container_width=True)
+        st.image("logo_metrikm.png", width="stretch")
     except:
         pass
         
+    st.header("📅 Semana a procesar")
+    st.markdown(f"**{INFO_SEMANA['etiqueta']}**  \n{semanas.texto_rango(INFO_SEMANA)}")
+    st.caption("Siempre se procesa la semana vencida (lunes a domingo de la semana pasada). "
+               "Si esa semana ya está en el Maestro, se reemplaza por una versión nueva.")
+
+    st.divider()
     st.header("⚙️ 1. Entradas de Sistema")
     st.markdown("Carga los archivos obligatorios para iniciar el procesamiento.")
 
@@ -2371,18 +3007,12 @@ with st.sidebar:
     )
 
     archivo_strava = None
-    fecha_inicio_auto = None
-    fecha_fin_auto = None
 
     if fuente_datos_strava == "📁 Excel manual (legado)":
-        archivo_strava = st.file_uploader("Sube el Excel semanal de Strava", type=["xlsx", "xls"])
+        archivo_strava = st.file_uploader(
+            f"Sube el Excel de Strava de la semana {semanas.texto_rango(INFO_SEMANA)}", type=["xlsx", "xls"])
     else:
-        import strava_sync
-        lunes_defecto, domingo_defecto = strava_sync.semana_anterior()
-        st.caption(f"Semana por defecto: {lunes_defecto.strftime('%d-%m-%Y')} al {domingo_defecto.strftime('%d-%m-%Y')} (lunes a domingo, la última semana ya cerrada).")
-        with st.expander("📅 Elegir fechas manualmente (opcional)"):
-            fecha_inicio_auto = st.date_input("Fecha inicio", value=lunes_defecto)
-            fecha_fin_auto = st.date_input("Fecha fin", value=domingo_defecto)
+        st.caption(f"Se traerán las actividades del {semanas.texto_rango(INFO_SEMANA)}.")
 
     archivo_plan = st.file_uploader("C. Plan Individual (Opcional)", type=["xlsx", "xls"])
     
@@ -2403,17 +3033,33 @@ with st.sidebar:
 # -----------------------------------------------------------------------------
 # 7.2: INICIALIZACIÓN DEL ESTADO DE SESIÓN (SESSION STATE)
 # -----------------------------------------------------------------------------
-# Esto es vital para que los tres botones de descarga no desaparezcan 
+# Esto es vital para que los botones de guardado y descarga no desaparezcan
 # de la pantalla al hacer clic en uno de ellos.
-if 'diccionario_entregables' not in st.session_state:
-    st.session_state['diccionario_entregables'] = None
-if 'etiqueta_semana_actual' not in st.session_state:
-    st.session_state['etiqueta_semana_actual'] = None
+for clave_estado, valor_inicial in {
+    'diccionario_entregables': None,
+    'info_semana_procesada': None,
+    'revision_drive': None,
+    'version_previa': 0,
+    'registro_previo': None,
+    'fusiones_maestro': [],
+    'maestro_guardado': False,
+    'mantenimiento': None,
+}.items():
+    if clave_estado not in st.session_state:
+        st.session_state[clave_estado] = valor_inicial
+
+
+def nombre_archivo_semana(prefijo, extension):
+    etiqueta = st.session_state['info_semana_procesada']['etiqueta'].replace(' ', '_')
+    return f"{prefijo}_{etiqueta}.{extension}"
+
 
 # -----------------------------------------------------------------------------
 # 7.3: EJECUCIÓN PRINCIPAL (BOTÓN DE PROCESAMIENTO)
 # -----------------------------------------------------------------------------
-if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=True):
+# Procesar NO guarda nada en Drive: primero se revisa y después se guarda con
+# el botón "Guardar en Drive".
+if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", width="stretch"):
 
     # Verificación de seguridad: en modo Excel manual, se necesita el archivo de Strava.
     # En modo automático, los datos se traen directo de la API, no hace falta el Excel.
@@ -2423,12 +3069,17 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
 
         with st.spinner("Purificando datos, calculando Adherencia TYM y generando gráficas..."):
             try:
+                st.session_state['diccionario_entregables'] = None
+                st.session_state['maestro_guardado'] = False
+
                 # --- FASE 1: EXTRACCIÓN (Sección 2) ---
                 if fuente_datos_strava == "📁 Excel manual (legado)":
                     df_datos_reales = procesar_strava_excel(archivo_strava)
+                    fuente_texto = "Excel manual"
                 else:
                     import strava_sync
-                    df_datos_reales, errores_conexion = strava_sync.traer_datos_semana_automatico(fecha_inicio_auto, fecha_fin_auto)
+                    df_datos_reales, errores_conexion = strava_sync.traer_datos_semana_automatico(
+                        INFO_SEMANA['lunes'], INFO_SEMANA['domingo'])
 
                     if errores_conexion:
                         with st.expander(f"⚠️ {len(errores_conexion)} atleta(s) con problemas de conexión a Strava", expanded=True):
@@ -2436,63 +3087,67 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
                                 st.warning(f"**{nombre_atleta}**: {mensaje_error}")
 
                     if df_datos_reales.empty:
-                        raise ValueError("No se pudo traer datos de ningún atleta conectado. Revisa la bóveda o las fechas elegidas.")
+                        raise ValueError("No se pudo traer datos de ningún atleta conectado. Revisa la bóveda.")
 
-                    st.info(f"✅ Se trajeron datos automáticos de {len(df_datos_reales)} atleta(s) conectado(s), semana {fecha_inicio_auto.strftime('%d-%m-%Y')} al {fecha_fin_auto.strftime('%d-%m-%Y')}.")
+                    df_datos_reales = sanear_metricas_strava(limpiar_filas_semana(df_datos_reales))
+                    fuente_texto = "API Strava"
+                    st.info(f"✅ Se trajeron datos automáticos de {len(df_datos_reales)} atleta(s) conectado(s), semana {semanas.texto_rango(INFO_SEMANA)}.")
 
                 df_datos_plan = procesar_plan_individual(archivo_plan)
-                
+
                 # --- FASE 2: CÁLCULO DE KPI (Sección 4) ---
                 df_calculado_kpi = calcular_kpis_tym(df_datos_reales, df_datos_plan, metas_globales_sidebar)
-                
+
                 # --- FASE 3: CONSOLA DE AUDITORÍA (DEBUG VISUAL) ---
-                # Mostrar en pantalla los resultados antes de empaquetarlos para validar precisión
-                with st.expander("🕵️‍♂️ CONSOLA DE AUDITORÍA (VERIFICAR ANTES DE DESCARGAR)", expanded=True):
+                with st.expander("🕵️‍♂️ CONSOLA DE AUDITORÍA (VERIFICAR ANTES DE GUARDAR)", expanded=True):
                     st.markdown("**1. Lectura Pura de Strava (Mins Reales Extraídos):**")
                     st.dataframe(df_calculado_kpi[['Deportista', 'N_Mins_Real', 'B_Mins_Real', 'R_Mins_Real', 'T_Mins_Real']].head(10))
-                    
+
                     st.markdown("**2. Cálculo de KPIs (Adherencia):**")
                     st.dataframe(df_calculado_kpi[['Deportista', 'TPI_Natacion', 'TPI_Ciclismo', 'TPI_Trote', 'TPI_Global', 'Es_Completo']].head(10))
 
                     if fuente_datos_strava != "📁 Excel manual (legado)":
-                        st.markdown("**3. Datos nuevos traídos desde Strava (aún no se usan en el reporte, solo para verificar):**")
-                        columnas_nuevas = [
+                        st.markdown("**3. Datos nuevos traídos desde Strava:**")
+                        columnas_nuevas = [c for c in [
                             'Deportista', 'N_Km_Real', 'B_Km_Real', 'R_Km_Real',
                             'B_Salida_Mas_Larga_Km', 'R_Salida_Mas_Larga_Km',
                             'B_Vel_Prom_Kmh', 'B_Vel_Max_Kmh', 'R_Vel_Prom_Kmh', 'R_Vel_Max_Kmh',
                             'B_Desnivel_M', 'R_Desnivel_M',
                             'Pulso_Promedio', 'Pulso_Maximo', 'Potencia_Promedio', 'Potencia_Maxima',
-                        ]
+                        ] if c in df_calculado_kpi.columns]
                         st.dataframe(df_calculado_kpi[columnas_nuevas].head(10))
 
-                # --- FASE 4: PERSISTENCIA DEL MAESTRO (Sección 5) ---
+                # --- FASE 4: LECTURA DEL MAESTRO Y ACTUALIZACIÓN EN MEMORIA (Sección 5) ---
                 import drive_storage
                 with st.spinner("Descargando el Maestro Histórico desde Google Drive..."):
-                    buffer_maestro_drive = drive_storage.descargar_maestro_desde_drive()
+                    buffer_maestro_drive, revision_drive = drive_storage.descargar_maestro_desde_drive()
                 diccionario_maestro_original = pd.read_excel(buffer_maestro_drive, sheet_name=None)
 
-                etiqueta_semana_input = calcular_siguiente_etiqueta_semana(diccionario_maestro_original)
-                st.session_state['etiqueta_semana_actual'] = etiqueta_semana_input
-                st.info(f"🏷️ Etiqueta calculada automáticamente: **{etiqueta_semana_input}**")
-
+                version_previa, fila_registro = info_version_semana(diccionario_maestro_original, INFO_SEMANA['etiqueta'])
+                fusiones_maestro = []
                 diccionario_maestro_actualizado = actualizar_maestro_tym(
                     diccionario_maestro_original,
                     df_calculado_kpi,
-                    etiqueta_semana_input
+                    INFO_SEMANA,
+                    fuente=fuente_texto,
+                    registro_fusiones=fusiones_maestro,
                 )
 
                 # --- FASE 5: GENERACIÓN DE ENTREGABLES SEPARADOS (Sección 6) ---
                 st.session_state['diccionario_entregables'] = generar_entregables_separados(
                     df_calculado_kpi,
                     diccionario_maestro_actualizado,
-                    etiqueta_semana_input
+                    INFO_SEMANA,
+                    diccionario_maestro_original,
                 )
+                st.session_state['info_semana_procesada'] = dict(INFO_SEMANA)
+                st.session_state['revision_drive'] = revision_drive
+                st.session_state['version_previa'] = version_previa
+                st.session_state['registro_previo'] = None if fila_registro is None else fila_registro.to_dict()
+                st.session_state['fusiones_maestro'] = fusiones_maestro
 
-                # --- FASE 6: GUARDADO DEL MAESTRO ACTUALIZADO EN GOOGLE DRIVE ---
-                with st.spinner("Guardando el Maestro actualizado en Google Drive..."):
-                    drive_storage.subir_maestro_a_drive(st.session_state['diccionario_entregables']['excel_maestro'])
-
-                st.success("✅ ¡Procesamiento completado con éxito! El Maestro quedó guardado en Drive. Revisa la consola y descarga tus archivos.")
+                st.success("✅ Procesamiento completado. Revisa la consola y los archivos; "
+                           "el Maestro TODAVÍA NO se ha guardado en Drive.")
 
             except Exception as error_critico:
                 st.error(f"❌ Error crítico durante el procesamiento: {str(error_critico)}")
@@ -2500,37 +3155,144 @@ if st.button("🚀 PROCESAR EXCEL Y GENERAR ENTREGABLES", use_container_width=Tr
         st.warning("⚠️ Debes cargar el Excel semanal de Strava en el panel lateral para iniciar.")
 
 # -----------------------------------------------------------------------------
-# 7.4: DESPLIEGUE DE LOS TRES BOTONES DE DESCARGA INDEPENDIENTES
+# 7.4: GUARDADO EN DRIVE Y DESCARGAS
 # -----------------------------------------------------------------------------
 if st.session_state['diccionario_entregables'] is not None:
+    info_procesada = st.session_state['info_semana_procesada']
+    etiqueta_procesada = info_procesada['etiqueta']
+    version_previa = st.session_state['version_previa']
+
+    st.markdown(f"### 📌 {etiqueta_procesada} — {semanas.texto_rango(info_procesada)}")
+
+    if version_previa > 0:
+        registro_previo = st.session_state['registro_previo'] or {}
+        detalle_previo = ""
+        if registro_previo.get('Procesado el'):
+            detalle_previo = f", procesada el {registro_previo.get('Procesado el')}"
+        st.warning(f"⚠️ **{etiqueta_procesada} ya existe en el Maestro** (versión {version_previa}{detalle_previo}). "
+                   f"Si guardas, se reemplazará por la versión {version_previa + 1}. "
+                   f"La versión anterior queda respaldada en el historial de versiones de Drive.")
+
+    if st.session_state['fusiones_maestro']:
+        with st.expander(f"🧹 Se fusionaron {len(st.session_state['fusiones_maestro'])} filas duplicadas del Maestro"):
+            st.dataframe(pd.DataFrame(st.session_state['fusiones_maestro']), width="stretch")
+
+    if not st.session_state['maestro_guardado']:
+        confirmado = True
+        if version_previa > 0:
+            confirmado = st.checkbox(f"Confirmo reemplazar {etiqueta_procesada} en el Maestro")
+        if st.button("💾 Guardar Maestro en Drive", type="primary", disabled=not confirmado, width="stretch"):
+            import drive_storage
+            try:
+                with st.spinner("Guardando el Maestro actualizado en Google Drive..."):
+                    drive_storage.subir_maestro_a_drive(
+                        st.session_state['diccionario_entregables']['excel_maestro'],
+                        revision_esperada=st.session_state['revision_drive'],
+                    )
+                st.session_state['maestro_guardado'] = True
+                st.session_state['mantenimiento'] = None
+                st.rerun()
+            except Exception as error_guardado:
+                st.error(f"❌ No se guardó el Maestro: {error_guardado}")
+    else:
+        st.success(f"✅ {etiqueta_procesada} quedó guardada en el Maestro de Drive.")
+
     st.markdown("### 📥 Descarga de Archivos Procesados")
-    st.markdown("Selecciona el entregable que deseas descargar:")
-    
+
     columna_excel, columna_word, columna_zip = st.columns(3)
-    
+
     with columna_excel:
         st.download_button(
             label="📊 1. Descargar Maestro Actualizado (.xlsx)",
             data=st.session_state['diccionario_entregables']['excel_maestro'],
-            file_name=f"01_Estadisticas_TYM_{st.session_state['etiqueta_semana_actual']}.xlsx",
+            file_name=nombre_archivo_semana("01_Estadisticas_TYM", "xlsx"),
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True
+            width="stretch"
         )
-        
+
     with columna_word:
         st.download_button(
             label="📄 2. Descargar Reporte Grupal (.docx)",
             data=st.session_state['diccionario_entregables']['word_grupal'],
-            file_name=f"02_Reporte_General_{st.session_state['etiqueta_semana_actual']}.docx",
+            file_name=nombre_archivo_semana("02_Reporte_General", "docx"),
             mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            use_container_width=True
+            width="stretch"
         )
-        
+
     with columna_zip:
         st.download_button(
             label="🗂️ 3. Descargar Fichas Individuales (.zip)",
             data=st.session_state['diccionario_entregables']['zip_fichas'],
-            file_name=f"03_Fichas_Individuales_{st.session_state['etiqueta_semana_actual']}.zip",
+            file_name=nombre_archivo_semana("03_Fichas_Individuales", "zip"),
             mime="application/zip",
-            use_container_width=True
+            width="stretch"
         )
+
+# -----------------------------------------------------------------------------
+# 7.5: MANTENIMIENTO DEL MAESTRO (CORREGIR NÚMEROS DE SEMANA)
+# -----------------------------------------------------------------------------
+st.divider()
+with st.expander("🛠️ Mantenimiento del Maestro: renombrar o borrar una semana"):
+    st.caption("Para corregir semanas que quedaron con el número equivocado. Cada cambio se guarda "
+               "en Drive y la versión anterior queda respaldada en el historial de versiones.")
+
+    if st.button("📂 Cargar semanas del Maestro"):
+        import drive_storage
+        try:
+            buffer_mant, revision_mant = drive_storage.descargar_maestro_desde_drive()
+            st.session_state['mantenimiento'] = {
+                'maestro': pd.read_excel(buffer_mant, sheet_name=None),
+                'revision': revision_mant,
+            }
+        except Exception as error_mant:
+            st.error(f"❌ No se pudo leer el Maestro: {error_mant}")
+
+    datos_mant = st.session_state['mantenimiento']
+    if datos_mant is not None:
+        maestro_mant = datos_mant['maestro']
+        etiquetas_mant = set()
+        for nombre_hoja_mant, df_mant in maestro_mant.items():
+            if es_columna_semana(nombre_hoja_mant):
+                etiquetas_mant.add(str(nombre_hoja_mant).strip())
+            etiquetas_mant.update(str(c).strip() for c in df_mant.columns if es_columna_semana(c))
+        etiquetas_mant = sorted(etiquetas_mant, key=clave_orden, reverse=True)
+
+        _, df_registro_mant = buscar_hoja(maestro_mant, HOJA_REGISTRO_SEMANAS)
+        if df_registro_mant is not None:
+            st.markdown("**Registro de semanas procesadas:**")
+            st.dataframe(df_registro_mant, width="stretch", hide_index=True)
+
+        def guardar_maestro_mantenimiento(dict_nuevo, mensaje_ok):
+            import drive_storage
+            buffer_nuevo = escribir_maestro_excel(dict_nuevo)
+            drive_storage.subir_maestro_a_drive(buffer_nuevo, revision_esperada=datos_mant['revision'])
+            st.session_state['mantenimiento'] = None
+            st.success(mensaje_ok)
+
+        col_renombrar, col_borrar = st.columns(2)
+        with col_renombrar:
+            st.markdown("**Renombrar semana**")
+            origen_mant = st.selectbox("Semana actual", etiquetas_mant, key="mant_origen")
+            destino_mant = st.text_input("Nuevo nombre (ej: Sem 50)", key="mant_destino")
+            confirmar_renombrar = st.checkbox("Confirmo el cambio de nombre", key="mant_conf_ren")
+            if st.button("✏️ Renombrar y guardar en Drive", disabled=not (confirmar_renombrar and destino_mant)):
+                try:
+                    destino_normalizado = semanas.parsear_etiqueta(destino_mant)
+                    if destino_normalizado is None:
+                        raise ValueError("Escribe la semana como 'Sem 50' (o 'Sem 01-2027' para otro año).")
+                    destino_final = semanas.etiqueta_semana(*destino_normalizado)
+                    nuevo = renombrar_semana_maestro(maestro_mant, origen_mant, destino_final)
+                    guardar_maestro_mantenimiento(nuevo, f"✅ {origen_mant} ahora es {destino_final}.")
+                except Exception as error_ren:
+                    st.error(f"❌ {error_ren}")
+
+        with col_borrar:
+            st.markdown("**Borrar semana**")
+            borrar_mant = st.selectbox("Semana a borrar", etiquetas_mant, key="mant_borrar")
+            confirmar_borrar = st.checkbox("Confirmo borrar esta semana del Maestro", key="mant_conf_bor")
+            if st.button("🗑️ Borrar y guardar en Drive", disabled=not confirmar_borrar):
+                try:
+                    nuevo = borrar_semana_maestro(maestro_mant, borrar_mant)
+                    guardar_maestro_mantenimiento(nuevo, f"✅ {borrar_mant} fue borrada del Maestro.")
+                except Exception as error_bor:
+                    st.error(f"❌ {error_bor}")
