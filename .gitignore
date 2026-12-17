@@ -1,2 +1,3 @@
 .streamlit/secrets.toml
 boveda_strava.json
+__pycache__/
