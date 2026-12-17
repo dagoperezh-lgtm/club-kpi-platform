@@ -2487,9 +2487,19 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     
     doc_grupal.add_page_break() 
 
-    # --- PÁGINA 2: TRIATLETAS COMPLETOS (todos los que cumplen, sin tope fijo) ---
-    doc_grupal.add_heading("3. TRIATLETAS COMPLETOS", level=1)
+    # --- PÁGINA 2: TOP 10 TRIATLETAS COMPLETOS (comentarios solo al top 5) ---
+    TOPE_LISTA_COMPLETOS = 10
+    TOPE_COMENTARIOS_COMPLETOS = 5
+    df_completos = df_semanal_procesado[df_semanal_procesado['Es_Completo'] == True]
+    n_completos_total = len(df_completos)
+    df_top_completos = df_completos.sort_values(by='T_Mins_Real', ascending=False).head(TOPE_LISTA_COMPLETOS)
+
+    doc_grupal.add_heading("3. TOP 10 TRIATLETAS COMPLETOS", level=1)
     doc_grupal.add_paragraph("(Entrenamiento registrado en las 3 disciplinas)")
+    if n_completos_total > TOPE_LISTA_COMPLETOS:
+        doc_grupal.add_paragraph(
+            f"Esta semana {n_completos_total} atletas registraron las 3 disciplinas; "
+            f"aquí van los {TOPE_LISTA_COMPLETOS} con más tiempo total.")
     
     tabla_completos = doc_grupal.add_table(rows=1, cols=6)
     tabla_completos.style = 'Light Grid Accent 1'
@@ -2505,11 +2515,6 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
     cc[4].text = 'Bici'
     cc[5].text = 'Trote'
     
-    df_completos = df_semanal_procesado[df_semanal_procesado['Es_Completo'] == True]
-    # Sin tope fijo: se listan todos los que efectivamente entrenaron las 3
-    # disciplinas esta semana, sean menos o más de 10.
-    df_top_completos = df_completos.sort_values(by='T_Mins_Real', ascending=False)
-    
     for pos, (_, fila) in enumerate(df_top_completos.iterrows(), 1):
         rc = tabla_completos.add_row().cells
         rc[0].text = str(pos)
@@ -2523,7 +2528,7 @@ def generar_entregables_separados(df_semanal_procesado, dict_maestro_actualizado
         
     doc_grupal.add_heading("Comentarios del Grupo de Élite (Completos):", level=2)
     # PUNTO 3: diff_hist del tiempo total, destino grupal
-    for pos, (_, fila) in enumerate(df_top_completos.iterrows(), 1):
+    for pos, (_, fila) in enumerate(df_top_completos.head(TOPE_COMENTARIOS_COMPLETOS).iterrows(), 1):
         mk = fila['MatchKey']
         diff = calcular_diff_hist(fila, mk, 'TIEMPO TOTAL', 'T_Mins_Real')
         comentario = generar_comentario(fila, 'Completos', pos,
