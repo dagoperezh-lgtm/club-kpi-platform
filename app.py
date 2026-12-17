@@ -1623,9 +1623,11 @@ def info_version_semana(dict_dfs, etiqueta_semana):
     return 0, None
 
 
-def actualizar_registro_semanas(dict_dfs, info_semana, fuente):
+def actualizar_registro_semanas(dict_dfs, info_semana, fuente, version_actual=None):
+    """`version_actual` debe medirse en el Maestro ANTES de agregar la semana."""
     etiqueta = info_semana['etiqueta']
-    version_actual, _ = info_version_semana(dict_dfs, etiqueta)
+    if version_actual is None:
+        version_actual, _ = info_version_semana(dict_dfs, etiqueta)
     nombre_real, df_registro = buscar_hoja(dict_dfs, HOJA_REGISTRO_SEMANAS)
     columnas = ['Semana', 'Desde', 'Hasta', 'Versión', 'Procesado el', 'Fuente']
     if df_registro is None or 'Semana' not in df_registro.columns:
@@ -1677,6 +1679,8 @@ def recalcular_hojas_derivadas(dict_dfs, registro_fusiones, excluir_columna=None
     promedios y posiciones, y reconstruye la hoja CV. Se usa tanto al
     procesar una semana como al renombrar o borrar semanas del Maestro.
     """
+    # Antes de reconstruir CV, rescatar el TPI que aún viva solo en esa hoja
+    migrar_tpi_desde_cv(dict_dfs, registro_fusiones)
     for nombre_hoja in list(dict_dfs.keys()):
         clave = clean_string(nombre_hoja)
         if clave in MAPEO_HOJAS_A_DATOS:
@@ -1787,7 +1791,8 @@ def actualizar_maestro_tym(dict_dfs_originales, df_semana_actual, info_semana, f
     if not df_records_club.empty:
         dict_dfs['Records_Club'] = df_records_club
 
-    actualizar_registro_semanas(dict_dfs, info_semana, fuente)
+    version_previa, _ = info_version_semana(dict_dfs_originales, etiqueta_semana)
+    actualizar_registro_semanas(dict_dfs, info_semana, fuente, version_previa)
 
     # --- 5. Hojas semanales antiguas a duraciones, CV real y orden de pestañas ---
     for nombre_hoja in list(dict_dfs.keys()):
