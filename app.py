@@ -5,6 +5,7 @@
 # perfectamente (MatchKey) y que los tiempos de entrenamiento se conviertan 
 # a minutos numéricos para poder calcular los KPIs de adherencia (TPI).
 
+import os
 import streamlit as st
 import pandas as pd
 import numpy as np
@@ -2970,6 +2971,26 @@ st.set_page_config(
 # Semana a procesar: siempre la semana vencida (no se elige).
 INFO_SEMANA = semanas.semana_vencida()
 
+# Versión visible en la barra lateral. Subir VERSION_APP en cada cambio
+# relevante; el commit se lee de git (Streamlit Cloud despliega un clon).
+VERSION_APP = "3.2"
+
+
+@st.cache_resource
+def version_en_ejecucion():
+    import subprocess
+    try:
+        salida = subprocess.run(
+            ["git", "log", "-1", "--format=%h|%cd", "--date=format:%d-%m-%Y"],
+            capture_output=True, text=True, timeout=5,
+            cwd=os.path.dirname(os.path.abspath(__file__)))
+        if salida.returncode == 0 and "|" in salida.stdout:
+            commit, fecha = salida.stdout.strip().split("|", 1)
+            return f"v{VERSION_APP} · {fecha} · {commit}"
+    except Exception:
+        pass
+    return f"v{VERSION_APP}"
+
 # --- Cabecera Principal (Logos y Título) ---
 col_izq, col_centro, col_der = st.columns([1, 6, 1])
 
@@ -2997,6 +3018,7 @@ with st.sidebar:
     except:
         pass
         
+    st.caption(f"🔖 Versión de la app: {version_en_ejecucion()}")
     st.header("📅 Semana a procesar")
     st.markdown(f"**{INFO_SEMANA['etiqueta']}**  \n{semanas.texto_rango(INFO_SEMANA)}")
     st.caption("Siempre se procesa la semana vencida (lunes a domingo de la semana pasada). "
@@ -3007,7 +3029,8 @@ with st.sidebar:
     st.markdown("Carga los archivos obligatorios para iniciar el procesamiento.")
 
     st.markdown("**A. Maestro Histórico**")
-    st.caption("Se lee y se guarda automáticamente en Google Drive — ya no hace falta subirlo a mano.")
+    st.caption("Se lee automáticamente desde Google Drive. Se guarda en Drive solo cuando aprietas "
+               "\"💾 Guardar Maestro en Drive\", después de revisar los entregables.")
 
     st.markdown("**B. Datos de Entrenamiento (Strava)**")
     fuente_datos_strava = st.radio(
